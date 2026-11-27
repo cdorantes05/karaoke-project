@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Karaoke Pitch Coach</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Karaoke Pitch Coach</h1>
+        <p class="subtitle">Milestone 1: live pitch from your mic</p>
+      </header>
+
+      <section class="controls">
+        <button id="mic-btn" class="primary">🎤 Start microphone</button>
+        <button id="tone-btn">🔊 Test tone</button>
+        <button id="stop-btn" disabled>Stop</button>
+      </section>
+
+      <section id="tone-controls" class="tone-controls" hidden>
+        <label for="tone-slider">Test tone: <span id="tone-label">440.0 Hz</span></label>
+        <input id="tone-slider" type="range" min="80" max="1000" step="0.5" value="440" />
+      </section>
+
+      <section class="readout" aria-live="polite">
+        <div id="note" class="note">–</div>
+        <div class="meter" aria-hidden="true">
+          <div class="meter-zone"></div>
+          <div class="meter-center"></div>
+          <div id="needle" class="needle"></div>
+        </div>
+        <div class="meter-labels"><span>♭ flat</span><span>in tune</span><span>sharp ♯</span></div>
+        <div id="cents" class="cents">&nbsp;</div>
+        <dl class="stats">
+          <div><dt>Frequency</dt><dd id="freq">–</dd></div>
+          <div><dt>Clarity</dt><dd id="clarity">–</dd></div>
+          <div><dt>Volume</dt><dd><div class="vol"><div id="vol-bar"></div></div></dd></div>
+        </dl>
+      </section>
+
+      <section class="history">
+        <h2>Pitch over the last 8 seconds</h2>
+        <canvas id="history" width="900" height="260"></canvas>
+      </section>
+
+      <p id="status" class="status">Press “Start microphone” and sing or hum a steady note.</p>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
