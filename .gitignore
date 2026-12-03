@@ -12,3 +12,12 @@ out/
 # OS / editor
 .DS_Store
 *.log
+
+# Python env for the melody extraction pipeline
+tools/extract/.venv/
+__pycache__/
+
+# Song audio (copyrighted recordings stay local; melody.json files are committed)
+public/songs/**/*.mp3
+public/songs/**/*.wav
+public/songs/**/*.m4a

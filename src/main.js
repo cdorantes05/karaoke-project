@@ -1,5 +1,6 @@
 import { PitchTracker } from "./pitch/tracker.js";
 import { midiToNoteName } from "./pitch/notes.js";
+import { initReference } from "./reference.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -159,3 +160,4 @@ els.toneSlider.addEventListener("input", () => {
 });
 
 drawHistory(0);
+initReference();

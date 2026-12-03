@@ -10,9 +10,31 @@
     <main>
       <header>
         <h1>Karaoke Pitch Coach</h1>
-        <p class="subtitle">Milestone 1: live pitch from your mic</p>
+        <p class="subtitle">Milestones 1–2: live pitch from your mic, and the studio reference melody</p>
       </header>
 
+      <section class="reference">
+        <h2>Reference melody</h2>
+        <div class="ref-controls">
+          <label>Song <select id="song-select"></select></label>
+          <button id="ref-play" class="primary" disabled>▶ Play</button>
+          <button id="ref-restart" disabled>⏮ Restart</button>
+          <label class="check"><input id="ref-synth" type="checkbox" checked /> Melody synth</label>
+          <label id="stem-label" hidden>Audio
+            <select id="stem-select"><option value="">None</option></select>
+          </label>
+        </div>
+        <div id="ref-info" class="ref-info">&nbsp;</div>
+        <canvas id="roll" width="900" height="240"></canvas>
+        <input id="ref-seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Song position" />
+        <div class="ref-bottom">
+          <span id="ref-time">0:00 / 0:00</span>
+          <span id="ref-target">Target: –</span>
+        </div>
+        <p id="lyrics" class="lyrics">&nbsp;</p>
+      </section>
+
+      <h2 class="section-title">Your voice</h2>
       <section class="controls">
         <button id="mic-btn" class="primary">🎤 Start microphone</button>
         <button id="tone-btn">🔊 Test tone</button>

@@ -10,6 +10,9 @@
   --off: #d64545;
   --grid: #ececf3;
   --grid-strong: #d2d2e0;
+  --note: #c9bfff;
+  --note-text: #4a3aa8;
+  --contour: #e0567a;
   color-scheme: light dark;
 }
 
@@ -26,6 +29,9 @@
     --off: #ff6b6b;
     --grid: #24242f;
     --grid-strong: #3a3a4a;
+    --note: #4b3f8f;
+    --note-text: #d9d0ff;
+    --contour: #ff7a9c;
   }
 }
 
@@ -129,3 +135,31 @@ button:disabled { opacity: 0.45; cursor: default; }
 canvas { width: 100%; height: 260px; display: block; }
 
 .status { color: var(--muted); text-align: center; }
+
+.reference {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  margin: 20px 0 24px;
+}
+.ref-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.ref-controls label { display: flex; align-items: center; gap: 6px; }
+select {
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  max-width: 100%;
+}
+.ref-info { color: var(--muted); font-size: 0.9rem; margin: 10px 0; }
+#roll { height: 240px; border-radius: 10px; background: var(--bg); }
+#ref-seek { width: 100%; margin: 10px 0 2px; }
+.ref-bottom { display: flex; justify-content: space-between; color: var(--muted); font-variant-numeric: tabular-nums; }
+#ref-target { color: var(--text); font-weight: 600; }
+.lyrics { font-size: 1.5rem; text-align: center; margin: 14px 0 0; min-height: 1.5em; color: var(--muted); }
+.lyrics .sung { color: var(--accent); }
+.lyrics .now { color: var(--text); font-weight: 700; }
+.section-title { margin-top: 8px; }
