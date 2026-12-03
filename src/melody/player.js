@@ -1,7 +1,7 @@
 // Plays a song's reference melody (as a synth) and/or its audio stems, all on one
 // AudioContext clock so the synth and the recording stay exactly in sync.
 
-import { parseMelody } from "./melody.js";
+import { parseMelody, applyLyrics } from "./melody.js";
 import { midiToFrequency } from "../pitch/notes.js";
 
 export async function loadSongIndex() {
@@ -13,7 +13,20 @@ export async function loadSongIndex() {
 export async function loadMelody(songId) {
   const res = await fetch(`/songs/${songId}/melody.json`);
   if (!res.ok) throw new Error(`couldn't load ${songId}/melody.json (${res.status})`);
-  return parseMelody(await res.json());
+  const melody = parseMelody(await res.json());
+  const lyrics = await loadLyrics(songId);
+  return lyrics ? applyLyrics(melody, lyrics) : melody;
+}
+
+/** Optional lyrics.json (gitignored, made by tools/extract/align_lyrics.py). null when absent. */
+async function loadLyrics(songId) {
+  try {
+    const res = await fetch(`/songs/${songId}/lyrics.json`);
+    if (!res.ok) return null;
+    return await res.json(); // the dev server answers missing files with index.html, which fails here
+  } catch {
+    return null;
+  }
 }
 
 export class ReferencePlayer {

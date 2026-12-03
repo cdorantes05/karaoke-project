@@ -82,3 +82,48 @@ test("every song in public/songs parses", () => {
     assert.ok(m.notes.length > 0, id);
   }
 });
+
+test("applyLyrics puts syllables on the note sounding at their start", async () => {
+  const { applyLyrics } = await import("../src/melody/melody.js");
+  const m = parseMelody({
+    version: 1,
+    notes: [
+      { start: 1, end: 1.5, midi: 60, lyric: "old", newLine: true },
+      { start: 1.5, end: 2, midi: 62 },
+      { start: 2, end: 2.2, midi: 62 },
+      { start: 3, end: 4, midi: 64 },
+      { start: 4, end: 5, midi: 65 },
+    ],
+  });
+  const out = applyLyrics(m, {
+    version: 1,
+    syllables: [
+      { t: 1.1, text: "Sun-", newLine: true },
+      { t: 1.6, text: "ny" },
+      { t: 1.9, text: "day," }, // same note as "ny": joined with a space
+      { t: 2.6, text: "blue", newLine: true }, // in a gap: goes to the closest note (3–4)
+      { t: 3.5, text: "sky" },
+      { t: 9, text: "end" }, // after the last note: goes on it
+    ],
+  });
+  assert.deepEqual(
+    out.notes.map((n) => [n.lyric, n.newLine]),
+    [["Sun-", true], ["ny day,", false], ["", false], ["blue sky", true], ["end", false]],
+  );
+  assert.equal(m.notes[0].lyric, "old", "input melody is not modified");
+  assert.deepEqual(lyricLines(out).map((l) => l.notes.length), [3, 2]);
+});
+
+test("applyLyrics joins hyphenated syllables and keeps a new line off the previous note", async () => {
+  const { applyLyrics } = await import("../src/melody/melody.js");
+  const m = parseMelody({ version: 1, notes: [{ start: 0, end: 1, midi: 60 }, { start: 1, end: 2, midi: 62 }] });
+  const out = applyLyrics(m, {
+    syllables: [
+      { t: 0.1, text: "Hel-", newLine: true },
+      { t: 0.2, text: "lo" },
+      { t: 0.3, text: "there", newLine: true },
+    ],
+  });
+  assert.deepEqual(out.notes.map((n) => [n.lyric, n.newLine]), [["Hello", true], ["there", true]]);
+  assert.throws(() => applyLyrics(m, {}), /syllables/);
+});

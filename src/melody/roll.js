@@ -10,7 +10,8 @@ function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-export function drawRoll(canvas, melody, time) {
+/** sung: optional [{ t, midi, grade }] of what the singer sang, drawn over the notes. */
+export function drawRoll(canvas, melody, time, sung = []) {
   const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
@@ -90,6 +91,21 @@ export function drawRoll(canvas, melody, time) {
       else ctx.moveTo(px, y(m));
       drawing = true;
     }
+    ctx.stroke();
+  }
+
+  // The singer's pitch, colored by how close it is to the target note.
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  for (let i = 1; i < sung.length; i++) {
+    const a = sung[i - 1];
+    const b = sung[i];
+    // Skip gaps (silence) and jumps between notes, which would draw as vertical bars.
+    if (b.t < tMin || b.t - a.t > 0.25 || Math.abs(b.midi - a.midi) > 1.5 || x(a.t) < labelW) continue;
+    ctx.strokeStyle = cssVar(`--${b.grade ?? "muted"}`);
+    ctx.beginPath();
+    ctx.moveTo(x(a.t), y(a.midi));
+    ctx.lineTo(x(b.t), y(b.midi));
     ctx.stroke();
   }
 

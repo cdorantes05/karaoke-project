@@ -1,6 +1,6 @@
 import { PitchTracker } from "./pitch/tracker.js";
 import { midiToNoteName } from "./pitch/notes.js";
-import { initReference } from "./reference.js";
+import { initReference, scoreFrame, setVoiceStream } from "./reference.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -36,21 +36,30 @@ function render(reading) {
   els.clarity.textContent = reading.clarity ? reading.clarity.toFixed(2) : "–";
 
   const { pitch } = reading;
+  // While a song plays, judge against the song's note instead of the nearest note.
+  const target = scoreFrame(reading);
   if (pitch) {
-    const cls = centsClass(pitch.cents);
+    const cents = target ? target.cents : pitch.cents;
+    const cls = target ? target.grade : centsClass(cents);
     els.note.textContent = pitch.name;
     els.note.className = `note ${cls}`;
     els.needle.className = `needle ${cls}`;
-    // Map -50..+50 cents onto 0..100% of the meter width.
-    els.needle.style.left = `${50 + pitch.cents}%`;
-    const sign = pitch.cents >= 0 ? "+" : "−";
-    const hint = cls === "good" ? "in tune" : pitch.cents > 0 ? "sharp: go a little lower" : "flat: go a little higher";
-    els.cents.textContent = `${sign}${Math.abs(pitch.cents).toFixed(0)}¢ (${hint})`;
+    // Map -50..+50 cents onto 0..100% of the meter width (pinned at the ends).
+    els.needle.style.left = `${50 + Math.max(-50, Math.min(50, cents))}%`;
+    const sign = cents >= 0 ? "+" : "−";
+    const wrongNote = Math.abs(cents) >= 100;
+    const hint = cls === "good" ? "in tune" : cents > 0 ? `sharp: go ${wrongNote ? "" : "a little "}lower` : `flat: go ${wrongNote ? "" : "a little "}higher`;
+    const octave = target && target.octaves && cls !== "off" ? ` (an octave ${target.octaves < 0 ? "below" : "above"} is fine)` : "";
+    const prefix = target ? `Target ${midiToNoteName(target.note.midi)}${octave}: ` : "";
+    const distance = wrongNote
+      ? `${sign}${Math.round(Math.abs(cents) / 100)} semitone${Math.round(Math.abs(cents) / 100) === 1 ? "" : "s"}`
+      : `${sign}${Math.abs(cents).toFixed(0)}¢`;
+    els.cents.textContent = `${prefix}${distance} (${hint})`;
     els.freq.textContent = `${pitch.frequency.toFixed(1)} Hz`;
   } else {
     els.note.className = "note idle";
     els.needle.className = "needle idle";
-    els.cents.innerHTML = "&nbsp;";
+    els.cents.textContent = target ? `Target ${midiToNoteName(target.note.midi)}: sing!` : "\u00a0";
     els.freq.textContent = "–";
   }
 
@@ -129,10 +138,13 @@ async function start(source) {
   try {
     history = [];
     await tracker.start({ source, toneFrequency: Number(els.toneSlider.value) });
+    setVoiceStream(tracker.recordStream, tracker.inputLabel);
     setRunning(source);
     els.status.textContent =
       source === "mic"
-        ? "Listening… sing or hum a steady note. Headphones help if music is playing."
+        ? tracker.recordFiltered
+          ? "Listening… sing or hum a steady note. Recordings filter out the song; headphones still give the cleanest pitch."
+          : "Listening… sing or hum a steady note. Wear headphones: this browser can’t keep the song out of your recording."
         : "Playing a test tone. Move the slider; the readout should match it exactly.";
   } catch (err) {
     setRunning(null);
@@ -149,6 +161,7 @@ els.micBtn.addEventListener("click", () => start("mic"));
 els.toneBtn.addEventListener("click", () => start("tone"));
 els.stopBtn.addEventListener("click", async () => {
   await tracker.stop();
+  setVoiceStream(null);
   setRunning(null);
   render({ time: 0, volume: 0, clarity: 0, pitch: null });
   els.status.textContent = "Stopped.";

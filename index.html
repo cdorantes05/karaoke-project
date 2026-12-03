@@ -10,7 +10,7 @@
     <main>
       <header>
         <h1>Karaoke Pitch Coach</h1>
-        <p class="subtitle">Milestones 1–2: live pitch from your mic, and the studio reference melody</p>
+        <p class="subtitle">Sing along: your mic is compared with the song’s melody, note by note</p>
       </header>
 
       <section class="reference">
@@ -32,6 +32,12 @@
           <span id="ref-target">Target: –</span>
         </div>
         <p id="lyrics" class="lyrics">&nbsp;</p>
+        <p id="score" class="score" aria-live="polite">&nbsp;</p>
+        <div class="take">
+          <button id="listen-btn" disabled>🎧 Listen back</button>
+          <a id="take-save" hidden>Save recording</a>
+          <span id="take-info" class="take-info">Sing along with the mic on to record a take.</span>
+        </div>
       </section>
 
       <h2 class="section-title">Your voice</h2>

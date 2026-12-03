@@ -98,6 +98,52 @@ export function contourAt(melody, t) {
   return i >= 0 && i < midi.length ? midi[i] : null;
 }
 
+/**
+ * Put timed syllables from lyrics.json onto the melody's notes, replacing any lyrics there.
+ * lyrics.json: { "version": 1, "syllables": [ { "t": 12.4, "end": 12.7, "text": "Hel-", "newLine": true }, ... ] }
+ * Times are in audio seconds (the same clock as the stems), so the melody's offset is not added.
+ * Each syllable goes on the note sounding at its start, else the closest note; syllables that
+ * land on the same note are joined. A new line never merges into the previous line's note.
+ */
+export function applyLyrics(melody, lyrics) {
+  const syllables = lyrics?.syllables;
+  if (!Array.isArray(syllables)) throw new Error("lyrics.json needs a syllables array");
+  const notes = melody.notes.map((n) => ({ ...n, lyric: "", newLine: false }));
+  if (notes.length === 0) return { ...melody, notes };
+
+  let last = -1; // index of the note the previous syllable went on; lyrics never move backwards
+  for (const s of syllables) {
+    if (!Number.isFinite(s.t) || typeof s.text !== "string" || !s.text) continue;
+    let i = closestNote(notes, s.t);
+    if (i < last) i = last;
+    if (s.newLine && i === last && notes[i].lyric && i + 1 < notes.length) i += 1;
+    const note = notes[i];
+    if (!note.lyric) note.lyric = s.text;
+    else if (note.lyric.endsWith("-")) note.lyric = note.lyric.slice(0, -1) + s.text;
+    else note.lyric = `${note.lyric} ${s.text}`;
+    if (s.newLine) note.newLine = true;
+    last = i;
+  }
+  return { ...melody, notes };
+}
+
+function closestNote(notes, t) {
+  let best = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    // A syllable in a gap usually belongs to the next note (the pitch settles after the
+    // consonant), so distance to an upcoming note counts half.
+    const dist = t < n.start ? (n.start - t) / 2 : t > n.end ? t - n.end : 0;
+    if (dist < bestDist) {
+      best = i;
+      bestDist = dist;
+    }
+    if (n.start > t + 2 * bestDist) break; // notes are sorted; nothing later can be closer
+  }
+  return best;
+}
+
 /** Group notes into lyric lines (split where newLine is set). */
 export function lyricLines(melody) {
   const lines = [];

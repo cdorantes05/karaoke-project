@@ -56,6 +56,10 @@ export class PitchTracker {
     this.analyser = null;
     this.stream = null;
     this.oscillator = null;
+    this.recordStream = null; // MediaStream of the input, for recording a take
+    this.filteredStream = null; // echo-cancelled mic stream, when the browser supports it
+    this.recordFiltered = false; // true when takes come from the echo-cancelled stream
+    this.inputLabel = ""; // name of the input device ("Test tone" for the tone)
     this.rafId = null;
     this.recent = []; // recent voiced readings in MIDI space, for median smoothing
   }
@@ -70,15 +74,26 @@ export class PitchTracker {
     this.context = new AudioContext();
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = this.options.fftSize;
+    const recordTap = this.context.createMediaStreamDestination();
+    this.recordStream = recordTap.stream;
 
     if (source === "mic") {
-      // Browser voice processing distorts pitch; turn it off.
+      // Browser voice processing distorts pitch; turn it off for detection.
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       // Not connected to the speakers, to avoid feedback.
-      this.context.createMediaStreamSource(this.stream).connect(this.analyser);
+      const mic = this.context.createMediaStreamSource(this.stream);
+      this.inputLabel = this.stream.getAudioTracks()[0]?.label || "microphone";
+      mic.connect(this.analyser);
+      this.recordStream = await this.openFilteredStream(this.stream);
+      this.recordFiltered = this.recordStream !== null;
+      if (!this.recordStream) {
+        mic.connect(recordTap);
+        this.recordStream = recordTap.stream;
+      }
     } else {
+      this.inputLabel = "Test tone";
       this.oscillator = this.context.createOscillator();
       this.oscillator.type = "sine";
       this.oscillator.frequency.value = toneFrequency;
@@ -86,6 +101,7 @@ export class PitchTracker {
       gain.gain.value = 0.15;
       this.oscillator.connect(gain);
       gain.connect(this.analyser);
+      gain.connect(recordTap);
       gain.connect(this.context.destination);
       this.oscillator.start();
     }
@@ -94,6 +110,38 @@ export class PitchTracker {
     this.detector = PitchDetector.forFloat32Array(this.analyser.fftSize);
     this.recent = [];
     this.loop();
+  }
+
+  /**
+   * A second track from the same mic with the browser's echo cancellation on, for recording
+   * only: it removes the song playing from this page's speakers so a take is just the voice.
+   * Returns null (record the raw mic instead) when the browser can't give two tracks different
+   * processing, since echo cancellation on the detection track would distort the pitch.
+   */
+  async openFilteredStream(rawStream) {
+    const [rawTrack] = rawStream.getAudioTracks();
+    const { deviceId } = rawTrack.getSettings();
+    let filtered;
+    try {
+      filtered = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+        },
+      });
+    } catch {
+      return null;
+    }
+    const [track] = filtered.getAudioTracks();
+    const separate = track?.getSettings().echoCancellation === true && rawTrack.getSettings().echoCancellation === false;
+    if (!separate) {
+      filtered.getTracks().forEach((t) => t.stop());
+      return null;
+    }
+    this.filteredStream = filtered;
+    return filtered;
   }
 
   setToneFrequency(frequency) {
@@ -127,6 +175,11 @@ export class PitchTracker {
     this.oscillator = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
+    this.filteredStream?.getTracks().forEach((t) => t.stop());
+    this.filteredStream = null;
+    this.recordStream = null;
+    this.recordFiltered = false;
+    this.inputLabel = "";
     if (this.context) await this.context.close();
     this.context = null;
   }

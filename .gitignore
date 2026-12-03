@@ -21,3 +21,9 @@ __pycache__/
 public/songs/**/*.mp3
 public/songs/**/*.wav
 public/songs/**/*.m4a
+downloads/
+public/songs/**/*.mp4
+
+# Lyrics are usually copyrighted: lyrics.txt (pasted) and lyrics.json (timed) stay local
+public/songs/**/lyrics.txt
+public/songs/**/lyrics.json
