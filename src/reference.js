@@ -6,8 +6,14 @@
 import { ReferencePlayer, loadSongIndex } from "./melody/player.js";
 import { drawRoll } from "./melody/roll.js";
 import { noteAt, lyricLines } from "./melody/melody.js";
+import { KaraokeScreen } from "./karaoke/screen.js";
+import { Scenery } from "./karaoke/scenery.js";
+import { SongBook } from "./karaoke/songbook.js";
 import { midiToNoteName } from "./pitch/notes.js";
 import { ScoreKeeper, describeTendency } from "./melody/score.js";
+import { activeLevelDb, harmonyGain } from "./melody/mix.js";
+import { encodeWav } from "./pitch/autotune.js";
+import { renderStudioVoice, styleSettings, DEFAULT_STYLE } from "./pitch/voicefx.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -26,6 +32,10 @@ const els = {
   score: $("score"),
   listen: $("listen-btn"),
   save: $("take-save"),
+  tuned: $("take-tuned"),
+  music: $("take-music"),
+  harmonies: $("take-harmonies"),
+  harmoniesLabel: $("take-harmonies-label"),
   takeInfo: $("take-info"),
 };
 
@@ -33,11 +43,30 @@ const els = {
 // (analysis window + smoothing), so compare against slightly earlier song time.
 const MIC_LATENCY = 0.05;
 
-const STEM_LABELS = { original: "Original recording", instrumental: "Instrumental (no vocals)", vocals: "Vocals only" };
+const STEM_LABELS = {
+  original: "Original recording",
+  instrumental: "Instrumental (no vocals)",
+  vocals: "Vocals only",
+  backing: "Backing vocals (harmonies)",
+};
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 const player = new ReferencePlayer(update);
-let lines = [];
+const screen = new KaraokeScreen({ lyrics: els.lyrics, bar: $("kbar-text"), clock: $("kbar-clock") });
+new Scenery($("scenery"), $("scenery-video"));
+const songBook = new SongBook(
+  { menu: $("kmenu"), list: $("kmenu-list"), entry: $("kmenu-entry"), queue: $("kmenu-queue"), led: $("led-number"), queueLed: $("led-queue") },
+  {
+    load: (id) => {
+      els.song.value = id;
+      return selectSong(id);
+    },
+    start: () => play(0),
+    busy: () => player.playing || listening,
+  },
+);
+const scoreCard = $("kscore");
+let wasPlaying = false; // to spot the moment a song plays through to its end
 let keeper = null; // ScoreKeeper for the current song
 let trail = []; // { t, midi, grade }: what the singer sang, in song time
 let lastFrameAt = -Infinity; // performance.now() of the last mic reading
@@ -83,34 +112,23 @@ function renderScore(t, playing) {
   els.score.className = `score ${done ? "final" : ""}`;
 }
 
-function renderLyrics(t) {
-  const line = lines.find((l) => t < l.end + 0.3 && t >= l.start - 1.5) ?? lines.find((l) => l.start > t);
-  if (!line) {
-    els.lyrics.innerHTML = "&nbsp;";
-    return;
-  }
-  els.lyrics.replaceChildren(
-    ...line.notes.map((n) => {
-      const span = document.createElement("span");
-      // "Twin-" + "kle" -> "Twinkle": a trailing hyphen joins the syllable to the next one.
-      span.textContent = n.lyric.endsWith("-") ? n.lyric.slice(0, -1) : n.lyric + " ";
-      if (t >= n.end) span.className = "sung";
-      else if (t >= n.start) span.className = "now";
-      return span;
-    }),
-  );
-}
-
 // --- Recording a take and listening back ---------------------------------
 
 const MIN_TAKE_SECONDS = 1; // shorter recordings (e.g. a quick seek) don't replace the last take
 let voiceStream = null; // set by main.js while the mic (or test tone) is on
 let voiceLabel = ""; // the input's device name, shown with the take
 let recorder = null;
-let take = null; // { url, from }: recording URL and the song time it starts at
+let voiceSettings = styleSettings(DEFAULT_STYLE); // studio-voice preset for takes
+let tuneStrength = 1; // see setTuneStrength
+let take = null; // { url, from, ext, info, tunedUrl, worker, tuned }: the recording, the song time it starts at,
+// and its pitch-corrected version once ready
 let listening = false;
-const takeAudio = new Audio();
-takeAudio.addEventListener("ended", () => stopListening());
+let takeSource = null; // { node, startedAt, offset }: the take playing on the song's AudioContext
+
+/** True while a take is playing back (the live voice is muted then). */
+export function isListeningBack() {
+  return listening;
+}
 
 /** main.js calls this with the input's MediaStream when it starts, and null when it stops. */
 export function setVoiceStream(stream, label = "") {
@@ -129,7 +147,10 @@ function startTake() {
   let from = player.time;
   let startedAt = performance.now();
   rec.onstart = () => {
-    from = player.time;
+    // The voice reaches the recording late: the singer hears the song after the speaker/headphone
+    // delay and the mic adds its own. Count the take as starting that much earlier in the song so
+    // listen-back (and the pitch correction) line the voice up with the music.
+    from = player.time - recordingLatency();
     startedAt = performance.now();
   };
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
@@ -143,6 +164,15 @@ function startTake() {
   recorder = rec;
 }
 
+/** Seconds between the song playing a moment and that moment's singing landing in the recording. */
+function recordingLatency() {
+  const ctx = player.context;
+  const output = ctx ? (ctx.baseLatency || 0) + (ctx.outputLatency || 0) : 0;
+  const [track] = voiceStream?.getAudioTracks() ?? [];
+  const input = track?.getSettings?.().latency;
+  return output + (Number.isFinite(input) && input > 0 ? input : 0.01);
+}
+
 function finishTake() {
   if (recorder && recorder.state !== "inactive") recorder.stop();
   recorder = null;
@@ -150,43 +180,216 @@ function finishTake() {
 
 function setTake(blob, from, seconds, label) {
   clearTake();
-  take = { url: URL.createObjectURL(blob), from };
   const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
-  els.save.href = take.url;
-  els.save.download = `${player.songId}-take.${ext}`;
-  els.save.hidden = false;
-  els.listen.disabled = false;
   // The input name helps spot a device that also carries the computer's sound (a virtual or
   // mixing device), which would put the song in the recording.
-  els.takeInfo.textContent =
-    `Your last take: ${fmt(Math.max(0, from))}–${fmt(from + seconds)}` + (label ? ` · recorded from ${label}` : "");
+  const info = `Your last take: ${fmt(Math.max(0, from))}–${fmt(from + seconds)}` + (label ? ` · recorded from ${label}` : "");
+  take = { url: URL.createObjectURL(blob), blob, from, ext, info, tunedUrl: null, worker: null, tuned: null };
+  els.listen.disabled = false;
+  els.save.hidden = false;
+  els.takeInfo.textContent = info;
+  updateSaveLink();
+  tuneTake(take);
+}
+
+/** The recording the singer hears and saves: the pitch-corrected one when ticked and ready. */
+function takeUrl() {
+  return els.tuned.checked && take?.tunedUrl ? take.tunedUrl : take?.url;
+}
+
+function updateSaveLink() {
+  if (!take) return;
+  const tuned = takeUrl() === take.tunedUrl;
+  els.save.href = takeUrl();
+  els.save.download = tuned ? `${player.songId}-take-studio.wav` : `${player.songId}-take.${take.ext}`;
+  els.save.textContent = tuned ? "Save studio recording (voice only)" : "Save recording";
+}
+
+/** Make the studio version of a take: pitch-corrected in a worker (every note moved onto the
+ * song's note, vibrato kept), then EQ, compression and reverb. */
+async function tuneTake(t) {
+  t.cancelTune?.(); // re-tuning (the strength changed): drop the run in progress
+  const job = (t.job = (t.job ?? 0) + 1);
+  const strength = tuneStrength;
+  els.takeInfo.textContent = `${t.info} · making the studio version…`;
+  try {
+    // Decode at a fixed rate and mix down to mono; the voice is all that's in the take.
+    const sampleRate = 48000;
+    const audio = await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(await t.blob.arrayBuffer());
+    const samples = new Float32Array(audio.length);
+    for (let c = 0; c < audio.numberOfChannels; c++) {
+      const ch = audio.getChannelData(c);
+      for (let i = 0; i < ch.length; i++) samples[i] += ch[i] / audio.numberOfChannels;
+    }
+    if (take !== t || t.job !== job) return;
+    const notes = player.melody.notes.map(({ start, end, midi }) => ({ start, end, midi }));
+    const worker = new Worker(new URL("./pitch/autotune.worker.js", import.meta.url), { type: "module" });
+    t.worker = worker;
+    const result = await new Promise((resolve, reject) => {
+      worker.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data));
+      worker.onerror = (e) => reject(new Error(e.message || "tuning failed"));
+      t.cancelTune = () => {
+        worker.terminate();
+        reject(new Error("cancelled"));
+      };
+      worker.postMessage({ samples, sampleRate, notes, from: t.from, strength }, [samples.buffer]);
+    });
+    worker.terminate();
+    if (take !== t || t.job !== job) return; // replaced, or re-tuned since (a newer run owns t.worker)
+    t.worker = null;
+    t.cancelTune = null;
+    t.tuned = { samples: result.samples, sampleRate, moved: Math.round(result.report.averageCorrection) };
+    await renderTake(t);
+  } catch (err) {
+    if (take === t && t.job === job) els.takeInfo.textContent = `${t.info} · couldn’t pitch-correct it: ${err.message}`;
+  }
+}
+
+/** Put the pitch-corrected take through the studio voice (again, when the style changes). */
+async function renderTake(t) {
+  const settings = voiceSettings;
+  const { samples, sampleRate, moved } = t.tuned;
+  const studio = await renderStudioVoice(samples, sampleRate, settings);
+  if (take !== t || settings !== voiceSettings) return; // replaced, or the style changed again
+  const old = t.tunedUrl;
+  t.tunedUrl = URL.createObjectURL(new Blob([encodeWav(studio, sampleRate)], { type: "audio/wav" }));
+  els.takeInfo.textContent = `${t.info} · studio voice ready (notes moved ${moved}¢ on average)`;
+  updateSaveLink();
+  if (listening && els.tuned.checked) swapListeningSource();
+  if (old) URL.revokeObjectURL(old); // after the player has moved off it
+}
+
+/** 0..1: how far takes are moved onto the song's notes. Re-tunes the current take. */
+export function setTuneStrength(strength) {
+  if (strength === tuneStrength) return;
+  tuneStrength = strength;
+  if (take) tuneTake(take);
+}
+
+/** Switch the studio-voice preset for takes, re-rendering the current one if it's tuned. */
+export function setVoiceSettings(settings) {
+  voiceSettings = settings;
+  if (!take?.tuned) return;
+  els.takeInfo.textContent = `${take.info} · re-mixing the studio voice…`;
+  renderTake(take).catch((err) => {
+    if (take) els.takeInfo.textContent = `${take.info} · couldn’t apply the vocal style: ${err.message}`;
+  });
+}
+
+/** The take as an AudioBuffer on the song's AudioContext (the studio version when ticked and ready). */
+async function takeBuffer(t = take) {
+  const ctx = player.ensureContext();
+  if (els.tuned.checked && t.tunedUrl) {
+    if (t.tunedBufferUrl !== t.tunedUrl) {
+      t.tunedBuffer = await ctx.decodeAudioData(await (await fetch(t.tunedUrl)).arrayBuffer());
+      t.tunedBufferUrl = t.tunedUrl;
+    }
+    return t.tunedBuffer;
+  }
+  t.rawBuffer ??= await ctx.decodeAudioData(await t.blob.arrayBuffer());
+  return t.rawBuffer;
+}
+
+/** Start the take at context time `when`, `offset` seconds into it, on the same clock as the music. */
+function startTakeSource(buffer, when, offset) {
+  stopTakeSource();
+  const ctx = player.context;
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  const source = { node, startedAt: when, offset };
+  node.onended = () => takeSource === source && stopListening();
+  if (offset < buffer.duration) node.start(when, Math.max(0, offset));
+  takeSource = source;
+}
+
+function stopTakeSource() {
+  if (!takeSource) return;
+  const { node } = takeSource;
+  takeSource = null;
+  try {
+    node.stop();
+  } catch {
+    // never started
+  }
+  node.disconnect();
+}
+
+/** Switch between the original and corrected take mid-playback, keeping the position. */
+async function swapListeningSource() {
+  if (!listening || !takeSource) return;
+  const t = take;
+  const buffer = await takeBuffer(t);
+  if (!listening || take !== t || takeSource?.node.buffer === buffer) return;
+  const ctx = player.context;
+  const when = ctx.currentTime + 0.02;
+  startTakeSource(buffer, when, player.from + (when - player.startedAt) - t.from);
 }
 
 function clearTake() {
   stopListening();
-  if (take) URL.revokeObjectURL(take.url);
+  if (take) {
+    take.worker?.terminate();
+    URL.revokeObjectURL(take.url);
+    if (take.tunedUrl) URL.revokeObjectURL(take.tunedUrl);
+  }
   take = null;
   els.listen.disabled = true;
   els.save.hidden = true;
   els.takeInfo.textContent = "Sing along with the mic on to record a take.";
 }
 
-/** Play the last take on its own (no song audio or synth), from where it was sung. The player
- * still runs silently so the piano roll and the singer's pitch line move with the voice. */
-async function listenBack() {
+/** The music to play under a take: the instrumental if the song has one, else the melody synth,
+ * plus the original singers' harmonies when the song has them and "Harmonies" is ticked. */
+async function backing() {
+  const music = player.stems.includes("instrumental") ? { stem: "instrumental", synth: false, stemVolume: MUSIC_VOLUME } : { stem: null, synth: true };
+  return { ...(els.music.checked ? music : { stem: null, synth: false }), extras: await harmonyLayer(MUSIC_VOLUME) };
+}
+
+const MUSIC_VOLUME = 0.7; // the instrumental under a take
+const HARMONY_LIFT_DB = 3; // harmonies a little above the instrumental, so they stand out under a voice
+let stemLevels = {}; // songId -> { backing, instrumental }: active levels in dB
+
+/** The original singers' harmonies as an extra layer for player.play, when the song has them and
+ * "Harmonies" is ticked. musicGain: the volume the instrumental plays at alongside them. */
+async function harmonyLayer(musicGain) {
+  if (!els.harmonies.checked || !player.stems.includes("backing")) return [];
+  return [{ stem: "backing", volume: await harmonyVolume(musicGain) }];
+}
+
+/** Gain that puts the song's harmonies a little above its instrumental (they're separated much quieter). */
+async function harmonyVolume(musicGain) {
+  const id = player.songId;
+  if (!(id in stemLevels)) {
+    const level = (buffer) =>
+      buffer ? activeLevelDb(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate) : null;
+    const [backingBuf, musicBuf] = await Promise.all([
+      player.loadStem("backing"),
+      player.stems.includes("instrumental") ? player.loadStem("instrumental") : null,
+    ]);
+    stemLevels[id] = { backing: level(backingBuf), instrumental: musicBuf ? level(musicBuf) : -20 };
+  }
+  const { backing, instrumental } = stemLevels[id];
+  return harmonyGain(backing, instrumental, musicGain, { belowDb: -HARMONY_LIFT_DB });
+}
+
+/** Play the last take from where it was sung, over the music if "With the music" is ticked.
+ * The player keeps the piano roll and the singer's pitch line moving with the voice. */
+async function listenBack(at = take?.from) {
   if (!take) return;
   finishTake();
   listening = true;
   els.listen.textContent = "⏹ Stop listening";
   // A take started during the play-in lead can begin just before 0:00; skip that bit.
-  const from = Math.max(0, take.from);
-  takeAudio.src = take.url;
-  takeAudio.currentTime = from - take.from;
+  const from = Math.max(0, take.from, at);
+  const t = take;
   try {
-    await player.play({ from, stem: null, synth: false });
-    // The player schedules its clock slightly ahead; start the voice at the same moment.
-    const delay = Math.max(0, (player.startedAt - player.context.currentTime) * 1000);
-    setTimeout(() => listening && takeAudio.play(), delay);
+    const buffer = await takeBuffer(t);
+    if (!listening || take !== t) return;
+    await player.play({ from, ...(await backing()) });
+    if (!listening || take !== t) return;
+    // Schedule the voice on the music's clock, at the exact moment the music starts.
+    startTakeSource(buffer, player.startedAt, from - t.from);
   } catch (err) {
     els.info.textContent = err.message;
     stopListening();
@@ -196,13 +399,14 @@ async function listenBack() {
 function stopListening() {
   if (!listening) return;
   listening = false;
-  takeAudio.pause();
+  stopTakeSource();
   player.stop();
   els.listen.textContent = "🎧 Listen back";
   update(player.time, false);
 }
 
 function update(t, playing = player.playing) {
+  const wasListening = listening;
   if (!playing) {
     finishTake();
     stopListening();
@@ -217,8 +421,37 @@ function update(t, playing = player.playing) {
   if (document.activeElement !== els.seek) els.seek.value = t;
   const note = noteAt(melody, t);
   els.target.textContent = `Target: ${note ? midiToNoteName(note.midi) : "–"}`;
-  els.play.textContent = playing ? "⏸ Pause" : "▶ Play";
-  renderLyrics(t);
+  els.play.textContent = playing ? "⏸ Pause" : "▶ Start";
+  screen.render(t, duration);
+  if (playing) {
+    songBook.close();
+    scoreCard.hidden = true;
+  }
+  // A song played through to the end (not a listen-back): show the score, then the next song.
+  const ended = wasPlaying && !playing && !wasListening && t >= duration - 0.01;
+  wasPlaying = playing && !listening;
+  if (ended) {
+    showScoreCard();
+    songBook.songEnded();
+  }
+}
+
+/** The big score at the end of a song, like the machines show. */
+function showScoreCard() {
+  const s = keeper?.summary();
+  if (!s || s.score === null) return;
+  scoreCard.replaceChildren();
+  const label = document.createElement("div");
+  label.className = "kscore-label";
+  label.textContent = "YOUR SCORE";
+  const value = document.createElement("div");
+  value.className = "kscore-value";
+  value.textContent = String(s.score);
+  const notes = document.createElement("div");
+  notes.className = "kscore-notes";
+  notes.textContent = `${s.notesHit} of ${s.notesTotal} notes hit`;
+  scoreCard.append(label, value, notes);
+  scoreCard.hidden = false;
 }
 
 async function selectSong(id) {
@@ -227,14 +460,19 @@ async function selectSong(id) {
   els.info.textContent = "Loading…";
   try {
     const melody = await player.load(id);
-    lines = lyricLines(melody);
+    screen.setSong(melody, lyricLines(melody));
+    songBook.showCurrent(id);
+    scoreCard.hidden = true;
     keeper = new ScoreKeeper(melody);
     trail = [];
     clearTake();
     els.stem.replaceChildren(new Option("None", ""));
     for (const stem of player.stems) els.stem.add(new Option(STEM_LABELS[stem] ?? stem, stem));
     els.stemLabel.hidden = player.stems.length === 0;
-    if (player.stems.includes("vocals")) els.stem.value = "vocals"; // easiest way to hear if notes line up
+    els.harmoniesLabel.hidden = !player.stems.includes("backing");
+    // Karaoke: sing over the instrumental (with the harmonies) when the song has one.
+    if (player.stems.includes("instrumental")) els.stem.value = "instrumental";
+    else if (player.stems.includes("vocals")) els.stem.value = "vocals";
     const range = `${midiToNoteName(melody.range.low)}–${midiToNoteName(melody.range.high)}`;
     els.info.textContent = `${melody.title}${melody.artist ? ` · ${melody.artist}` : ""} · ${melody.notes.length} notes · range ${range} · from ${melody.source}`;
     els.play.disabled = els.restart.disabled = false;
@@ -248,7 +486,10 @@ async function play(from) {
   stopListening();
   if (from === 0) resetScore(); // a fresh run through the song gets a fresh score
   try {
-    await player.play({ from, stem: els.stem.value || null, synth: els.synth.checked });
+    const stem = els.stem.value || null;
+    // Add the harmonies under the singer unless the chosen audio already has them (original, vocals).
+    const extras = stem === "instrumental" || stem === null ? await harmonyLayer(1) : [];
+    await player.play({ from, stem, synth: els.synth.checked, extras });
     startTake();
   } catch (err) {
     els.info.textContent = err.message;
@@ -281,14 +522,42 @@ els.seek.addEventListener("input", () => {
 // Changing synth/stem while playing restarts from the same spot with the new mix.
 for (const el of [els.synth, els.stem]) el.addEventListener("change", () => player.playing && !listening && play(player.time));
 els.listen.addEventListener("click", () => (listening ? stopListening() : listenBack()));
+els.harmonies.addEventListener("change", () => {
+  if (listening) els.music.dispatchEvent(new Event("change")); // restarts listen-back with the new mix
+  else if (player.playing) play(player.time);
+});
+els.music.addEventListener("change", () => {
+  // Restart from the same spot with or without the music.
+  if (!listening) return;
+  const at = player.time;
+  stopListening();
+  listenBack(at);
+});
+els.tuned.addEventListener("change", () => {
+  updateSaveLink();
+  swapListeningSource();
+});
 window.addEventListener("resize", () => update(player.time));
+$("songs-btn").addEventListener("click", () => songBook.toggle());
+// The console keypad: digits, CLR, ENTER and RESERVE.
+$("keypad").parentElement.addEventListener("click", (e) => {
+  const key = e.target.closest("[data-key]")?.dataset.key;
+  if (!key) return;
+  if (key === "clear") songBook.clear();
+  else if (key === "enter") songBook.enter();
+  else if (key === "reserve") songBook.reserve();
+  else songBook.digit(key);
+});
 
 export async function initReference() {
   try {
     const songs = await loadSongIndex();
     for (const s of songs) els.song.add(new Option(s.artist ? `${s.title} (${s.artist})` : s.title, s.id));
-    if (songs.length) await selectSong(songs[0].id);
-    else els.info.textContent = "No songs yet. Add one with tools/midi-to-melody.js or tools/extract/extract_melody.py.";
+    songBook.setSongs(songs);
+    if (songs.length) {
+      await selectSong(songs[0].id);
+      songBook.open();
+    } else els.info.textContent = "No songs yet. Add one with tools/midi-to-melody.js or tools/extract/extract_melody.py.";
   } catch (err) {
     els.info.textContent = err.message;
   }

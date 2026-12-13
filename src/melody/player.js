@@ -82,24 +82,31 @@ export class ReferencePlayer {
     return Math.max(this.melody?.duration ?? 0, audioLength);
   }
 
-  /** stem: name of an audio stem or null; synth: play the melody notes as tones. */
-  async play({ from = 0, stem = null, synth = true, synthVolume = 0.25 } = {}) {
+  /** stem: name of an audio stem or null; synth: play the melody notes as tones;
+   * extras: more stems to layer on top, as [{ stem, volume }] (e.g. the backing vocals). */
+  async play({ from = 0, stem = null, synth = true, synthVolume = 0.25, stemVolume = 1, extras = [] } = {}) {
     this.stop();
     const ctx = this.ensureContext();
     await ctx.resume();
-    const buffer = stem ? await this.loadStem(stem) : null;
+    const layers = [...(stem ? [{ stem, volume: stemVolume }] : []), ...extras];
+    const buffers = await Promise.all(layers.map((l) => this.loadStem(l.stem)));
 
     const lead = 0.1; // schedule slightly ahead so the first note isn't clipped
     this.startedAt = ctx.currentTime + lead;
     this.from = from;
 
-    if (buffer && from < buffer.duration) {
+    layers.forEach((layer, i) => {
+      const buffer = buffers[i];
+      if (from >= buffer.duration) return;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
-      src.connect(ctx.destination);
+      const volume = ctx.createGain();
+      volume.gain.value = layer.volume;
+      src.connect(volume).connect(ctx.destination);
+      this.nodes.push(volume);
       src.start(this.startedAt, from);
       this.nodes.push(src);
-    }
+    });
 
     if (synth) {
       const master = ctx.createGain();

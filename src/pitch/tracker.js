@@ -3,6 +3,7 @@
 
 import { PitchDetector } from "pitchy";
 import { describePitch, frequencyToMidi, midiToFrequency } from "./notes.js";
+import { createStudioVoice, styleSettings, DEFAULT_STYLE } from "./voicefx.js";
 
 export const DEFAULTS = {
   fftSize: 2048, // ~43 ms window at 48 kHz; resolves down to ~50 Hz
@@ -49,8 +50,10 @@ export function analyseFrame(detector, buffer, sampleRate, options = DEFAULTS) {
  * describePitch(...) of the smoothed frequency, or null when silent/unvoiced.
  */
 export class PitchTracker {
-  constructor(onFrame, options = {}) {
+  /** options.liveTuneUrl: URL of livetune.worklet.js, needed for setMonitor(). */
+  constructor(onFrame, { liveTuneUrl = null, ...options } = {}) {
     this.onFrame = onFrame;
+    this.liveTuneUrl = liveTuneUrl;
     this.options = { ...DEFAULTS, ...options };
     this.context = null;
     this.analyser = null;
@@ -62,6 +65,12 @@ export class PitchTracker {
     this.inputLabel = ""; // name of the input device ("Test tone" for the tone)
     this.rafId = null;
     this.recent = []; // recent voiced readings in MIDI space, for median smoothing
+    this.inputNode = null; // the voice (mic or test tone) as an audio node
+    this.monitorWanted = false; // "hear yourself in tune" is ticked
+    this.monitor = null; // { node, gain } while the live pitch correction is playing
+    this.monitorTarget = undefined;
+    this.monitorMuted = false;
+    this.voiceSettings = styleSettings(DEFAULT_STYLE); // studio-voice preset for the monitor
   }
 
   get running() {
@@ -86,6 +95,7 @@ export class PitchTracker {
       const mic = this.context.createMediaStreamSource(this.stream);
       this.inputLabel = this.stream.getAudioTracks()[0]?.label || "microphone";
       mic.connect(this.analyser);
+      this.inputNode = mic;
       this.recordStream = await this.openFilteredStream(this.stream);
       this.recordFiltered = this.recordStream !== null;
       if (!this.recordStream) {
@@ -102,6 +112,8 @@ export class PitchTracker {
       this.oscillator.connect(gain);
       gain.connect(this.analyser);
       gain.connect(recordTap);
+      this.inputNode = gain;
+      this.toneDirect = gain; // heard directly unless the live correction is playing it instead
       gain.connect(this.context.destination);
       this.oscillator.start();
     }
@@ -109,7 +121,81 @@ export class PitchTracker {
     this.buffer = new Float32Array(this.analyser.fftSize);
     this.detector = PitchDetector.forFloat32Array(this.analyser.fftSize);
     this.recent = [];
+    if (this.monitorWanted) await this.startMonitor();
     this.loop();
+  }
+
+  /**
+   * Hear yourself in tune: play the voice back through the speakers/headphones with live
+   * pitch correction and studio vocal effects (~25 ms behind). Remembered across stop/start. Headphones only, or
+   * the speakers feed back into the mic.
+   */
+  async setMonitor(on) {
+    this.monitorWanted = on;
+    if (on) await this.startMonitor();
+    else this.stopMonitor();
+  }
+
+  async startMonitor() {
+    if (this.monitor || !this.context) return;
+    const context = this.context;
+    await context.audioWorklet.addModule(this.liveTuneUrl);
+    if (this.context !== context || this.monitor || !this.monitorWanted) return; // stopped meanwhile
+    const node = new AudioWorkletNode(context, "live-tune", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    const gain = context.createGain();
+    gain.gain.value = this.monitorMuted ? 0 : 1;
+    const studio = createStudioVoice(context, this.voiceSettings); // EQ, compression, reverb: a studio vocal
+    this.inputNode.connect(node);
+    node.connect(studio.input);
+    studio.output.connect(gain);
+    gain.connect(context.destination);
+    this.toneDirect?.disconnect(context.destination); // hear the tuned tone, not both
+    this.monitor = { node, gain, studio };
+    this.monitorTarget = undefined;
+    node.port.postMessage({ strength: this.tuneStrength ?? 1 });
+  }
+
+  stopMonitor() {
+    if (!this.monitor) return;
+    this.monitor.node.port.close();
+    this.monitor.node.disconnect();
+    this.monitor.studio.output.disconnect();
+    this.monitor.gain.disconnect();
+    this.monitor = null;
+    if (this.toneDirect && this.context) this.toneDirect.connect(this.context.destination);
+  }
+
+  /** Switch the monitor's studio-voice preset; swaps the effects in place if it's playing. */
+  setVoiceSettings(settings) {
+    this.voiceSettings = settings;
+    if (!this.monitor) return;
+    const { node, gain, studio: old } = this.monitor;
+    const studio = createStudioVoice(this.context, settings);
+    node.disconnect(old.input);
+    old.output.disconnect();
+    node.connect(studio.input);
+    studio.output.connect(gain);
+    this.monitor.studio = studio;
+  }
+
+  /** 0..1: how far the live monitor moves the voice onto the note. */
+  setTuneStrength(strength) {
+    this.tuneStrength = strength;
+    this.monitor?.node.port.postMessage({ strength });
+  }
+
+  /** The song's note right now (MIDI), or null between notes (then it snaps to the nearest semitone). */
+  setMonitorTarget(midi) {
+    if (!this.monitor || midi === this.monitorTarget) return;
+    this.monitorTarget = midi;
+    this.monitor.node.port.postMessage({ target: midi });
+  }
+
+  /** Silence the live voice (e.g. while listening back to a take) without tearing it down. */
+  setMonitorMuted(muted) {
+    if (muted === this.monitorMuted) return;
+    this.monitorMuted = muted;
+    if (this.monitor) this.monitor.gain.gain.setTargetAtTime(muted ? 0 : 1, this.context.currentTime, 0.02);
   }
 
   /**
@@ -171,8 +257,11 @@ export class PitchTracker {
   async stop() {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.rafId = null;
+    this.stopMonitor();
     this.oscillator?.stop();
     this.oscillator = null;
+    this.toneDirect = null;
+    this.inputNode = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.filteredStream?.getTracks().forEach((t) => t.stop());

@@ -1,6 +1,6 @@
 import unittest
 
-from lyrics import parse_lyrics, syllable_spans
+from lyrics import parse_lyrics, parse_sections, syllable_spans
 
 
 def split(word):
@@ -50,6 +50,28 @@ class ParseTest(unittest.TestCase):
     def test_curly_apostrophe(self):
         (line,) = parse_lyrics("don’t")
         self.assertEqual(line[0].norm, "don't")
+
+
+class SectionTest(unittest.TestCase):
+    def test_no_anchors_is_one_section(self):
+        sections = parse_sections("one two\n# a comment\nthree")
+        self.assertEqual(len(sections), 1)
+        self.assertEqual(sections[0][0], 0.0)
+        self.assertEqual(len(sections[0][1]), 2)
+
+    def test_anchors_split_and_convert_times(self):
+        sections = parse_sections("intro line\n# @3:16\nchorus\n#@ 231.5\noutro\nend")
+        self.assertEqual([s for s, _ in sections], [0.0, 196.0, 231.5])
+        self.assertEqual([len(lines) for _, lines in sections], [1, 1, 2])
+        self.assertTrue(sections[1][1][0][0].new_line)
+
+    def test_empty_leading_section_dropped(self):
+        sections = parse_sections("# @0:10\nfirst")
+        self.assertEqual([s for s, _ in sections], [10.0])
+
+    def test_anchors_must_increase(self):
+        with self.assertRaises(ValueError):
+            parse_sections("a\n# @2:00\nb\n# @1:00\nc")
 
 
 if __name__ == "__main__":

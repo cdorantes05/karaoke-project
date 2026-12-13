@@ -43,6 +43,27 @@ def parse_lyrics(text: str) -> list[list[Word]]:
     return lines
 
 
+ANCHOR = re.compile(r"^#\s*@\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*$")
+
+
+def parse_sections(text: str) -> list[tuple[float, list[list[Word]]]]:
+    """Split lyrics at time anchors ("# @3:16" or "# @196.5" on a line of its own) into
+    (start seconds, lines) sections, so each part is aligned only from its anchor on.
+    Text before the first anchor starts at 0. Anchors must increase."""
+    sections: list[tuple[float, list[str]]] = [(0.0, [])]
+    for raw in text.splitlines():
+        m = ANCHOR.match(raw.strip())
+        if not m:
+            sections[-1][1].append(raw)
+            continue
+        start = int(m[1] or 0) * 60 + float(m[2])
+        if len(sections) > 1 and start <= sections[-1][0]:
+            raise ValueError(f"time anchor {raw.strip()!r} is not after the previous one")
+        sections.append((start, []))
+    parsed = [(start, parse_lyrics("\n".join(raw))) for start, raw in sections]
+    return [(start, lines) for start, lines in parsed if lines]
+
+
 def make_word(token: str) -> Word | None:
     letters = [i for i, c in enumerate(token) if c.isalpha() or c in "'’"]
     alpha = [i for i in letters if token[i].isalpha()]

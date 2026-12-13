@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torchaudio
 
-from lyrics import Word, parse_lyrics
+from lyrics import Word, parse_sections
 
 ROOT = Path(__file__).resolve().parents[2]
 CHUNK_SECONDS = 20  # wav2vec2 attention cost grows with length, so run the model in pieces
@@ -65,11 +65,15 @@ def main() -> int:
         if not p.exists():
             parser.error(f"{p.relative_to(ROOT)} not found")
 
-    lines = parse_lyrics(lyrics_path.read_text(encoding="utf-8"))
-    words: list[Word] = [w for line in lines for w in line]
+    try:
+        sections = parse_sections(lyrics_path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        parser.error(str(e))
+    words: list[Word] = [w for _, lines in sections for line in lines for w in line]
     if not words:
         parser.error(f"{lyrics_path.relative_to(ROOT)} has no lyrics yet")
-    log(f"{len(lines)} lines, {len(words)} words")
+    log(f"{sum(len(lines) for _, lines in sections)} lines, {len(words)} words"
+        + (f", {len(sections)} sections" if len(sections) > 1 else ""))
 
     bundle = torchaudio.pipelines.MMS_FA
     rate = bundle.sample_rate
@@ -82,22 +86,31 @@ def main() -> int:
     emission = emissions(model, wave, rate, args.device)
     seconds_per_frame = wave.shape[1] / rate / emission.shape[1]
 
-    # "*" lets the aligner skip sung bits that aren't in lyrics.txt (ad-libs, backing vocals)
-    # between lines instead of stretching real words over them.
-    transcript = ["*"]
-    for line in lines:
-        transcript += [w.norm for w in line] + ["*"]
-    spans = [s for s, token in zip(aligner(emission[0], tokenizer(transcript)), transcript) if token != "*"]
+    # Each section (split at "# @m:ss" anchors) is aligned only against its own stretch of audio.
+    bounds = [round(start / seconds_per_frame) for start, _ in sections] + [emission.shape[1]]
+    spans, offsets = [], []
+    for (start, lines), first, last in zip(sections, bounds, bounds[1:]):
+        if first >= emission.shape[1]:
+            parser.error(f"time anchor at {start:.1f} s is past the end of the vocals")
+        # "*" lets the aligner skip sung bits that aren't in lyrics.txt (ad-libs, backing vocals)
+        # between lines instead of stretching real words over them.
+        transcript = ["*"]
+        for line in lines:
+            transcript += [w.norm for w in line] + ["*"]
+        aligned = aligner(emission[0, first:last], tokenizer(transcript))
+        section_spans = [s for s, token in zip(aligned, transcript) if token != "*"]
+        spans += section_spans
+        offsets += [first] * len(section_spans)
 
     syllables, scores = [], []
-    for word, word_spans in zip(words, spans):
+    for word, word_spans, offset in zip(words, spans, offsets):
         # word_spans: one TokenSpan per character of word.norm
         scores.append(float(np.mean([s.score for s in word_spans])))
         for k, ((a, b), text) in enumerate(zip(word.spans, word.syllables)):
             chars = word_spans[a:b] or word_spans[-1:]
             syllables.append({
-                "t": round(chars[0].start * seconds_per_frame, 3),
-                "end": round(chars[-1].end * seconds_per_frame, 3),
+                "t": round((offset + chars[0].start) * seconds_per_frame, 3),
+                "end": round((offset + chars[-1].end) * seconds_per_frame, 3),
                 "text": text,
                 **({"newLine": True} if word.new_line and k == 0 else {}),
             })

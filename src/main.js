@@ -1,11 +1,18 @@
 import { PitchTracker } from "./pitch/tracker.js";
+// Vite bundles the live-correction worklet (and pitchy with it) into its own file and gives its URL.
+import liveTuneUrl from "./pitch/livetune.worklet.js?worker&url";
 import { midiToNoteName } from "./pitch/notes.js";
-import { initReference, scoreFrame, setVoiceStream } from "./reference.js";
+import { initReference, scoreFrame, setVoiceStream, isListeningBack, setVoiceSettings, setTuneStrength } from "./reference.js";
+import { VOCAL_STYLES, DEFAULT_STYLE, styleSettings } from "./pitch/voicefx.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
   micBtn: $("mic-btn"),
   toneBtn: $("tone-btn"),
+  monitor: $("monitor-check"),
+  voiceStyle: $("voice-style"),
+  tuneStrength: $("tune-strength"),
+  tuneStrengthLabel: $("tune-strength-label"),
   stopBtn: $("stop-btn"),
   toneControls: $("tone-controls"),
   toneSlider: $("tone-slider"),
@@ -18,6 +25,7 @@ const els = {
   volBar: $("vol-bar"),
   status: $("status"),
   canvas: $("history"),
+  micLamp: $("mic-lamp"),
 };
 
 const IN_TUNE_CENTS = 15; // green within this; yellow up to 30; red beyond
@@ -38,6 +46,9 @@ function render(reading) {
   const { pitch } = reading;
   // While a song plays, judge against the song's note instead of the nearest note.
   const target = scoreFrame(reading);
+  // Live correction tunes to the song's note, or the nearest semitone when there isn't one.
+  tracker.setMonitorTarget(target ? target.note.midi : null);
+  tracker.setMonitorMuted(isListeningBack());
   if (pitch) {
     const cents = target ? target.cents : pitch.cents;
     const cls = target ? target.grade : centsClass(cents);
@@ -125,13 +136,15 @@ function drawHistory(now) {
   }
 }
 
-const tracker = new PitchTracker(render);
+const tracker = new PitchTracker(render, { liveTuneUrl });
 
 function setRunning(mode) {
   els.micBtn.disabled = mode === "mic";
   els.toneBtn.disabled = mode === "tone";
   els.stopBtn.disabled = mode === null;
   els.toneControls.hidden = mode !== "tone";
+  els.micLamp.classList.toggle("on", mode !== null);
+  els.micLamp.setAttribute("aria-label", mode ? "Microphone on" : "Microphone off");
 }
 
 async function start(source) {
@@ -143,8 +156,8 @@ async function start(source) {
     els.status.textContent =
       source === "mic"
         ? tracker.recordFiltered
-          ? "Listening… sing or hum a steady note. Recordings filter out the song; headphones still give the cleanest pitch."
-          : "Listening… sing or hum a steady note. Wear headphones: this browser can’t keep the song out of your recording."
+          ? "Mic on. Pick a song and press START. Headphones give the cleanest recording."
+          : "Mic on. Wear headphones: this browser can’t keep the song out of your recording."
         : "Playing a test tone. Move the slider; the readout should match it exactly.";
   } catch (err) {
     setRunning(null);
@@ -164,8 +177,46 @@ els.stopBtn.addEventListener("click", async () => {
   setVoiceStream(null);
   setRunning(null);
   render({ time: 0, volume: 0, clarity: 0, pitch: null });
-  els.status.textContent = "Stopped.";
+  els.status.textContent = "Mic off.";
 });
+els.monitor.addEventListener("change", async () => {
+  try {
+    await tracker.setMonitor(els.monitor.checked);
+  } catch (err) {
+    els.monitor.checked = false;
+    els.status.textContent = `Couldn’t start live pitch correction: ${err.message}`;
+  }
+});
+// Vocal style: one preset for the live monitor and the takes, remembered between visits.
+for (const [name, { label }] of Object.entries(VOCAL_STYLES)) els.voiceStyle.add(new Option(label, name));
+function applyVoiceStyle(name) {
+  const settings = styleSettings(name);
+  tracker.setVoiceSettings(settings);
+  setVoiceSettings(settings);
+}
+els.voiceStyle.value = VOCAL_STYLES[localStorage.getItem("voiceStyle")] ? localStorage.getItem("voiceStyle") : DEFAULT_STYLE;
+applyVoiceStyle(els.voiceStyle.value);
+els.voiceStyle.addEventListener("change", () => {
+  localStorage.setItem("voiceStyle", els.voiceStyle.value);
+  applyVoiceStyle(els.voiceStyle.value);
+});
+
+// Tuning strength: how far the voice is moved onto the note, live and in takes, remembered too.
+const savedStrength = Number(localStorage.getItem("tuneStrength"));
+if (localStorage.getItem("tuneStrength") !== null && savedStrength >= 0 && savedStrength <= 100) els.tuneStrength.value = savedStrength;
+function applyTuneStrength(final) {
+  const percent = Number(els.tuneStrength.value);
+  els.tuneStrengthLabel.textContent = `${percent}%`;
+  tracker.setTuneStrength(percent / 100); // live: follows the slider as it moves
+  if (final) {
+    localStorage.setItem("tuneStrength", percent);
+    setTuneStrength(percent / 100); // takes: re-tuned once the slider is let go
+  }
+}
+applyTuneStrength(true);
+els.tuneStrength.addEventListener("input", () => applyTuneStrength(false));
+els.tuneStrength.addEventListener("change", () => applyTuneStrength(true));
+
 els.toneSlider.addEventListener("input", () => {
   const f = Number(els.toneSlider.value);
   els.toneLabel.textContent = `${f.toFixed(1)} Hz`;

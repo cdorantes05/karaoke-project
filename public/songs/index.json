@@ -13,5 +13,15 @@
     "id": "need-you-now",
     "title": "Need You Now",
     "artist": "Lady Antebellum"
+  },
+  {
+    "id": "last-christmas",
+    "title": "Last Christmas",
+    "artist": "Wham!"
+  },
+  {
+    "id": "dirty-little-secret",
+    "title": "Dirty Little Secret",
+    "artist": "The All-American Rejects"
   }
 ]
