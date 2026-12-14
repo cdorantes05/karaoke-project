@@ -16,7 +16,7 @@
     {
       "name": "tdm155ai-portfolio",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8155", "--bind", "127.0.0.1", "--directory", "/private/tmp/claude-501/-Users-carolyndorantes--claude-spares-spare-QWdM4L/dc3bf246-c0da-4639-8820-cc89ff9680b2/scratchpad/tdm155ai-portfolio-carolyn"],
+      "runtimeArgs": ["-m", "http.server", "8155", "--bind", "127.0.0.1", "--directory", "/Users/carolyndorantes/AI/tdm155ai-portfolio-carolyn"],
       "port": 8155
     }
   ]
