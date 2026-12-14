@@ -186,6 +186,9 @@ export function compressorMakeup({ threshold, knee, ratio }) {
  * right after it, so stacking stages (or compressing one band) doesn't lift quiet sound too;
  * each style sets its make-up gain once, at the end of the chain.
  */
+/** Web Audio's DynamicsCompressorNode looks ahead this far, so whatever goes through one comes out this much later. */
+const COMPRESSOR_LOOKAHEAD = 0.006;
+
 function compressor(ctx, settings) {
   const comp = ctx.createDynamicsCompressor();
   for (const [key, value] of Object.entries(settings)) comp[key].value = value;
@@ -214,8 +217,12 @@ function deEsser(ctx, { frequency, threshold, ratio }) {
   const low = lr("lowpass");
   const high = lr("highpass");
   const comp = compressor(ctx, { threshold, ratio, knee: 6, attack: 0.001, release: 0.05 });
+  // The compressor delays the high band; hold the low band back as long so the two still line up.
+  const align = ctx.createDelay(0.05);
+  align.delayTime.value = COMPRESSOR_LOOKAHEAD;
   input.connect(low.input);
-  low.output.connect(output);
+  low.output.connect(align);
+  align.connect(output);
   input.connect(high.input);
   high.output.connect(comp.input);
   comp.output.connect(output);
@@ -285,7 +292,10 @@ export function createStudioVoice(ctx, settings = styleSettings(DEFAULT_STYLE)) 
  */
 export async function renderStudioVoice(samples, sampleRate, settings = styleSettings(DEFAULT_STYLE)) {
   const tail = Math.round(tailSeconds(settings) * sampleRate);
-  const ctx = new OfflineAudioContext(2, samples.length + tail, sampleRate);
+  // The chain's compressors delay the voice; render that much longer and cut it off the front so
+  // the studio voice lines up with the music exactly where the raw take does.
+  const lag = await chainLatency(sampleRate, settings);
+  const ctx = new OfflineAudioContext(2, samples.length + tail + lag, sampleRate);
   const buffer = ctx.createBuffer(1, samples.length, sampleRate);
   buffer.copyToChannel(samples, 0);
   const src = ctx.createBufferSource();
@@ -295,10 +305,46 @@ export async function renderStudioVoice(samples, sampleRate, settings = styleSet
   chain.output.connect(ctx.destination);
   src.start();
   const rendered = await ctx.startRendering();
-  const channels = [rendered.getChannelData(0), rendered.getChannelData(1)];
+  const channels = [rendered.getChannelData(0).subarray(lag), rendered.getChannelData(1).subarray(lag)];
   let peak = 0;
   for (const ch of channels) for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
   const gain = peak > 0 ? Math.min(4, 0.89 / peak) : 1;
   for (const ch of channels) for (let i = 0; i < ch.length; i++) ch[i] *= gain;
   return channels;
+}
+
+/** Where a sound first reaches `fraction` of its peak (sample index; 0 if silent). */
+export function onsetIndex(samples, fraction = 0.1) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+  if (peak === 0) return 0;
+  for (let i = 0; i < samples.length; i++) if (Math.abs(samples[i]) >= fraction * peak) return i;
+  return 0;
+}
+
+/**
+ * How many samples late the chain puts the voice: a short sung-like tone (220 Hz with its
+ * harmonics, sharp start) is rendered through it and its start compared with the original's.
+ * Measured rather than added up so it holds in any browser and for any style.
+ */
+async function chainLatency(sampleRate, settings) {
+  const start = Math.round(0.05 * sampleRate);
+  const probe = new Float32Array(Math.round(0.25 * sampleRate));
+  for (let i = start; i < probe.length; i++) {
+    const t = (i - start) / sampleRate;
+    let v = 0;
+    for (let h = 1; h <= 6; h++) v += Math.sin(2 * Math.PI * 220 * h * t) / h;
+    probe[i] = 0.3 * v * Math.min(1, (i - start) / (0.001 * sampleRate));
+  }
+  const ctx = new OfflineAudioContext(1, probe.length, sampleRate);
+  const buffer = ctx.createBuffer(1, probe.length, sampleRate);
+  buffer.copyToChannel(probe, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  const chain = createStudioVoice(ctx, { ...settings, reverb: { ...settings.reverb, wet: 0 }, delay: null });
+  src.connect(chain.input);
+  chain.output.connect(ctx.destination);
+  src.start();
+  const out = (await ctx.startRendering()).getChannelData(0);
+  return Math.max(0, onsetIndex(out) - onsetIndex(probe));
 }

@@ -112,7 +112,8 @@ for (const name of Object.keys(VOCAL_STYLES)) {
     const s = VOCAL_STYLES[name];
     const { input, output } = createStudioVoice(ctx, s);
     const all = paths(input, output);
-    const dry = all.filter((p) => !p.some((n) => n.kind === "convolver" || n.kind === "delay"));
+    // The echo is a send; the de-esser's short alignment delay is part of the dry path.
+    const dry = all.filter((p) => !p.some((n) => n.kind === "convolver" || (n.kind === "delay" && n.delayTime.value === s.delay?.time)));
     assert.ok(dry.length > 0, "a dry path exists");
     for (const p of dry) {
       // Every dry path is compressed, and saturation comes after the compressors.
