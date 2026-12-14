@@ -15,6 +15,8 @@ import { summarizeRun, ScoreHistory, coachRequest } from "./melody/results.js";
 import { activeLevelDb, harmonyGain, voiceGate } from "./melody/mix.js";
 import { encodeWav } from "./pitch/autotune.js";
 import { renderStudioVoice, styleSettings, DEFAULT_STYLE } from "./pitch/voicefx.js";
+import { HeroGame, voiceLane } from "./hero/game.js";
+import { Highway } from "./hero/highway.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -66,6 +68,45 @@ let keeper = null; // ScoreKeeper for the current song
 let trail = []; // { t, midi, grade }: what the singer sang, in song time
 let lastFrameAt = -Infinity; // performance.now() of the last mic reading
 
+// --- Pitch Hero mode -----------------------------------------------------------
+// The same song and the same mic readings, played as a game: notes come down a highway and the
+// singer holds each one with their voice (see hero/game.js and hero/highway.js).
+const highway = new Highway($("hero"));
+const heroBtn = $("hero-btn");
+const kscreen = document.querySelector(".kscreen");
+let hero = null; // HeroGame for the current song
+let heroOn = localStorage.getItem("pitchHero") === "1";
+
+function setHero(on) {
+  heroOn = on;
+  localStorage.setItem("pitchHero", on ? "1" : "0");
+  heroBtn.setAttribute("aria-pressed", String(on));
+  kscreen.classList.toggle("hero", on);
+  $("hero").hidden = !on;
+  if (on && hero) hero.skipTo(player.time); // switched on mid-song: start counting from here
+  update(player.time);
+}
+heroBtn.addEventListener("click", () => setHero(!heroOn));
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.key === "g" || e.key === "G") {
+    e.preventDefault();
+    setHero(!heroOn);
+  }
+});
+
+/** Pitch Hero bests by song, kept in this browser like the karaoke scores. */
+function heroBests() {
+  try {
+    const data = JSON.parse(localStorage.getItem("pitchHeroBests") ?? "{}");
+    return data && typeof data === "object" ? data : {};
+  } catch {
+    return {};
+  }
+}
+
 function resetScore() {
   keeper?.reset();
   trail = [];
@@ -81,6 +122,10 @@ export function scoreFrame(reading) {
   const t = player.time - MIC_LATENCY;
   const midi = reading.pitch ? reading.pitch.midiExact : null;
   const result = keeper.add(t, midi);
+  if (heroOn && hero) {
+    const played = hero.add(t, midi);
+    highway.setVoice(midi === null ? null : voiceLane(midi, player.melody, t), played?.grade ?? null);
+  }
   if (midi !== null) {
     // Draw octave-off singing that's near the note on the target row so it lines up;
     // wrong notes stay where they were sung.
@@ -362,6 +407,7 @@ async function backing() {
 const DOUBLE_CENTS = 8; // each copy's detune; 5-15 cents is the usual doubling range
 const DOUBLES_BELOW_DB = 9; // how far under the music each copy sits
 let doublesCache = {}; // songId -> Promise<{ up, down }>: the detuned copies as AudioBuffers
+let doublesReady = {}; // songId -> { up, down } once that promise has resolved
 
 /** The song's detuned vocal copies, made once per song in a worker. */
 function vocalDoubles() {
@@ -385,7 +431,9 @@ function vocalDoubles() {
         buffer.copyToChannel(data, 0);
         return buffer;
       };
-      return { up: toBuffer(up), down: toBuffer(down) };
+      const pair = { up: toBuffer(up), down: toBuffer(down) };
+      doublesReady[id] = pair;
+      return pair;
     } finally {
       worker.terminate();
     }
@@ -396,13 +444,21 @@ function vocalDoubles() {
   return doublesCache[id];
 }
 
-/** The doubles as two extra layers for player.play, gated to where the take has singing. */
+/** The doubles as two extra layers for player.play, gated to where the take has singing.
+ * Only once they're made: building them takes several seconds after a song, and listen-back
+ * shouldn't sit silent waiting, so until then the take plays without them. */
 async function doubleLayers(musicGain) {
   if (!els.doubles.checked || !player.stems.includes("vocals") || !take) return [];
   const t = take;
+  const ready = doublesReady[player.songId];
+  if (!ready) {
+    vocalDoubles().catch(() => {}); // carry on making them, for the next listen-back
+    els.takeInfo.textContent = `${t.info} · vocal doubles still being made; they’ll be in your next listen-back`;
+    return [];
+  }
   let parts;
   try {
-    parts = await Promise.all([vocalDoubles(), doublesVolume(musicGain), takeGate(t)]);
+    parts = await Promise.all([ready, doublesVolume(musicGain), takeGate(t)]);
   } catch (err) {
     // Listen back without them rather than not at all.
     els.takeInfo.textContent = `${t.info} · couldn’t make the vocal doubles: ${err.message}`;
@@ -484,6 +540,11 @@ function update(t, playing = player.playing) {
   const melody = player.melody;
   drawRoll(els.roll, melody, t, trail);
   if (!melody) return;
+  if (heroOn && hero) {
+    if (playing && !listening) hero.judgeUntil(t - MIC_LATENCY);
+    highway.addJudgments(hero.takeEvents(), hero);
+    highway.draw(t, hero);
+  }
   renderScore(t, playing);
   const duration = player.duration;
   els.time.textContent = `${fmt(t)} / ${fmt(duration)}`;
@@ -505,6 +566,7 @@ function update(t, playing = player.playing) {
   const ended = wasPlaying && !playing && !wasListening && t >= duration - 0.01;
   wasPlaying = playing && !listening;
   if (ended) {
+    hero?.judgeUntil(Infinity);
     micAfterSong();
     showResults();
     songBook.songEnded();
@@ -554,12 +616,35 @@ function showResults() {
 
   scoreCard.replaceChildren();
   scoreCard.classList.add("results");
-  scoreCard.append(el("div", "kscore-label", "YOUR SCORE"), el("div", "kscore-value", String(run.score)));
-  if (isNewBest) scoreCard.append(el("div", "kscore-badge", `NEW PERSONAL BEST! (was ${previousBest})`));
-  else if (previousBest === null) scoreCard.append(el("div", "kscore-badge quiet", "First score for this song"));
-  else scoreCard.append(el("div", "kscore-badge quiet", `Your best: ${previousBest}`));
-
   const details = el("ul", "kscore-details");
+  const heroRun = heroOn && hero ? hero.summary() : null;
+  if (heroRun && heroRun.notesJudged) {
+    // Pitch Hero: the points and stars lead, with the karaoke score underneath.
+    const bests = heroBests();
+    const before = bests[songId] ?? null;
+    if (before === null || heroRun.points > before) {
+      bests[songId] = heroRun.points;
+      localStorage.setItem("pitchHeroBests", JSON.stringify(bests));
+    }
+    const stars = el("div", "kscore-stars");
+    stars.append("★".repeat(heroRun.stars), el("span", "dim", "★".repeat(5 - heroRun.stars)));
+    scoreCard.append(el("div", "kscore-label", "PITCH HERO"), el("div", "kscore-value", heroRun.points.toLocaleString()), stars);
+    if (before !== null && heroRun.points > before) scoreCard.append(el("div", "kscore-badge", `NEW HIGH SCORE! (was ${before.toLocaleString()})`));
+    else if (before === null) scoreCard.append(el("div", "kscore-badge quiet", "First Pitch Hero score for this song"));
+    else scoreCard.append(el("div", "kscore-badge quiet", `High score: ${before.toLocaleString()}`));
+    const c = heroRun.counts;
+    details.append(
+      detailRow("Notes", `Perfect ${c.PERFECT} · Great ${c.GREAT} · OK ${c.OK} · Miss ${c.MISS}`, `${Math.round(heroRun.accuracy * 100)}%`),
+      detailRow("Best streak", `${heroRun.bestStreak} notes in a row`),
+      detailRow("Karaoke", `${run.score}%${isNewBest ? " · new personal best!" : previousBest !== null ? ` · best ${previousBest}%` : ""}`),
+    );
+  } else {
+    scoreCard.append(el("div", "kscore-label", "YOUR SCORE"), el("div", "kscore-value", String(run.score)));
+    if (isNewBest) scoreCard.append(el("div", "kscore-badge", `NEW PERSONAL BEST! (was ${previousBest})`));
+    else if (previousBest === null) scoreCard.append(el("div", "kscore-badge quiet", "First score for this song"));
+    else scoreCard.append(el("div", "kscore-badge quiet", `Your best: ${previousBest}`));
+  }
+
   const tendency = describeTendency(run.tendency);
   const sungAll = run.notesAttempted >= run.notesTotal;
   details.append(detailRow("Notes hit", `${run.notesHit} of ${run.notesAttempted}${sungAll ? "" : " sung"}${tendency ? ` · ${tendency}` : ""}`));
@@ -617,6 +702,8 @@ async function selectSong(id) {
     songBook.showCurrent(id);
     hideResults();
     keeper = new ScoreKeeper(melody);
+    hero = new HeroGame(melody);
+    highway.setMelody(melody);
     trail = [];
     clearTake();
     els.doublesLabel.hidden = !player.stems.includes("vocals");
@@ -631,7 +718,11 @@ async function selectSong(id) {
 
 async function play(from) {
   stopListening();
-  if (from === 0) resetScore(); // a fresh run through the song gets a fresh score
+  if (from === 0) {
+    resetScore(); // a fresh run through the song gets a fresh score
+    hero?.reset(0);
+    highway.reset();
+  } else hero?.skipTo(from); // resuming or seeking keeps the game's score
   try {
     await micForSong(); // before the music, so a permission prompt doesn't eat the intro
     // Karaoke: always sing over the instrumental when the song has one.
@@ -717,6 +808,7 @@ export async function initReference(controls = null) {
     for (const s of songs) els.song.add(new Option(s.artist ? `${s.title} (${s.artist})` : s.title, s.id));
     songBook.setSongs(songs);
     songBook.setBests(history.bests());
+    setHero(heroOn);
     if (songs.length) {
       await selectSong(songs[0].id);
       songBook.open();

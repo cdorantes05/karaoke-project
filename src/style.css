@@ -433,3 +433,21 @@ button { font: inherit; cursor: pointer; }
 .hint { color: var(--muted); font-size: 0.75rem; }
 .take a { color: var(--accent); font-size: 0.85rem; }
 .take-info { color: var(--muted); font-size: 0.78rem; line-height: 1.35; }
+
+/* --- Pitch Hero: the note highway over the karaoke screen ---------------- */
+.khero { position: absolute; inset: 0; width: 100%; height: 100%; }
+.khero[hidden] { display: none; }
+/* Lyrics move up out of the road's way, smaller, on a dark band. */
+.kscreen.hero .klyrics {
+  inset: 0 0 auto;
+  height: 23%;
+  justify-content: center;
+  gap: 0.1em;
+  font-size: clamp(0.8rem, 2.1vw, 1.25rem);
+  background: linear-gradient(rgba(5, 3, 20, 0.8), rgba(5, 3, 20, 0));
+}
+.kscreen.hero .kline:nth-child(n + 3) { opacity: 0.6; }
+.key-hero { background: linear-gradient(#ff9bd0, #e0368c 60%, #a81d63); color: #2a0016; }
+.key-hero[aria-pressed="true"] { box-shadow: 0 0 0 2px #fff, 0 0 14px #ff5fb0; }
+.kscore-stars { color: #ffe95a; font-size: clamp(1.4rem, 4vw, 2.2rem); letter-spacing: 0.1em; text-shadow: 0 0 10px rgba(255, 220, 80, 0.8); }
+.kscore-stars .dim { color: rgba(255, 255, 255, 0.2); text-shadow: none; }

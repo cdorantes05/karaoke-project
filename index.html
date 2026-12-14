@@ -32,6 +32,7 @@
         <div class="kscreen" aria-live="off">
           <canvas id="scenery" class="kscene" aria-hidden="true"></canvas>
           <video id="scenery-video" class="kscene" muted loop playsinline hidden aria-hidden="true"></video>
+          <canvas id="hero" class="khero" aria-hidden="true" hidden></canvas>
           <div class="kscreen-fx" aria-hidden="true"></div>
           <div id="lyrics" class="klyrics"></div>
           <div id="kscore" class="kscore" hidden></div>
@@ -68,6 +69,7 @@
             <button id="ref-restart" class="key" disabled>⏮ Restart</button>
             <button id="reserve-btn" class="key key-yellow" title="Add the highlighted song to the queue (R)">＋ Reserve</button>
             <button id="unreserve-btn" class="key" title="Take the highlighted song out of the queue (U)" disabled>－ Unreserve</button>
+            <button id="hero-btn" class="key key-hero" aria-pressed="false" title="Pitch Hero: the notes come down a highway and you hold each one with your voice. Score points, build a streak and a multiplier (G)">🎤 Pitch Hero</button>
           </div>
         </div>
 
