@@ -1,6 +1,5 @@
 // "Studio voice": the vocal processing a recording engineer puts on a singer, built from
-// Web Audio nodes. Used live (on the hear-yourself-in-tune monitor) and offline (rendered
-// into the pitch-corrected take). Works with AudioContext and OfflineAudioContext.
+// Web Audio nodes, rendered offline into the pitch-corrected take. Works with AudioContext and OfflineAudioContext.
 //
 // Signal order follows a standard mixing chain:
 //

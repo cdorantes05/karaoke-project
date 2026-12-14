@@ -1,25 +1,13 @@
-// The karaoke machine's song book: every song has a 4-digit number, picked from a Song Select
-// menu on the TV screen (arrow keys or clicks) or typed on the keypad, and songs can be reserved
-// so the next one starts when the current one ends.
+// The karaoke machine's song book: songs are picked from a Song Select menu on the TV screen
+// (arrow keys or clicks), and songs can be reserved so the next one starts when the current one ends.
 
-const FIRST_NUMBER = 1001;
 const SCORE_DELAY = 5000; // ms the score stays up after a song ends, before the list or the next song
 const NEXT_SONG_DELAY = 3000; // ms the next reserved song's title card shows before it starts
 
-/** Song numbers in list order: 1001, 1002, ... */
-export function numberSongs(songs) {
-  return songs.map((s, i) => ({ ...s, number: String(FIRST_NUMBER + i) }));
-}
-
-/** The song whose number starts with what's been typed so far (exact match first). */
-export function matchNumber(songs, typed) {
-  if (!typed) return null;
-  return songs.find((s) => s.number === typed) ?? songs.find((s) => s.number.startsWith(typed)) ?? null;
-}
-
 export class SongBook {
   /**
-   * els: { menu, list, entry, queue, led, queueLed }
+   * els: { menu, list, queue, queueLed, unreserve? }: unreserve is a button, enabled only
+   * while the highlighted song is in the queue
    * hooks: { load(id): Promise, start(), busy(): boolean }: load a song (title card up, not
    * playing), start the loaded song from the top, and whether a song or take is playing now.
    */
@@ -28,7 +16,6 @@ export class SongBook {
     this.hooks = hooks;
     this.songs = [];
     this.index = 0; // highlighted row
-    this.typed = ""; // digits typed on the keypad
     this.queue = []; // reserved song ids
     this.currentId = null;
     this.nextTimer = null;
@@ -36,7 +23,7 @@ export class SongBook {
   }
 
   setSongs(songs) {
-    this.songs = numberSongs(songs);
+    this.songs = songs;
     this.renderList();
   }
 
@@ -51,43 +38,24 @@ export class SongBook {
 
   close() {
     this.els.menu.hidden = true;
-    this.typed = "";
-    this.renderEntry();
   }
 
   toggle() {
     this.isOpen ? this.close() : this.open();
   }
 
-  /** The machine loaded this song (from here or elsewhere): show its number. */
+  /** The machine loaded this song (from here or elsewhere): mark it in the list. */
   showCurrent(id) {
     this.currentId = id;
     const i = this.songs.findIndex((s) => s.id === id);
     if (i >= 0) this.index = i;
-    this.renderEntry();
     this.renderList();
-  }
-
-  digit(d) {
-    this.typed = (this.typed + d).slice(-4);
-    const match = matchNumber(this.songs, this.typed);
-    if (match) this.index = this.songs.indexOf(match);
-    if (!this.isOpen) this.open();
-    this.renderEntry();
-    this.renderList();
-  }
-
-  clear() {
-    this.typed = "";
-    this.renderEntry();
   }
 
   move(delta) {
     if (!this.songs.length) return;
     if (!this.isOpen) return this.open();
     this.index = (this.index + delta + this.songs.length) % this.songs.length;
-    this.typed = "";
-    this.renderEntry();
     this.renderList();
   }
 
@@ -104,8 +72,15 @@ export class SongBook {
     const song = this.songs[this.index];
     if (!song) return;
     this.queue.push(song.id);
-    this.typed = "";
-    this.renderEntry();
+    this.renderList();
+  }
+
+  /** Take the highlighted song back out of the queue (its latest reservation, if it's in there twice). */
+  unreserve() {
+    const song = this.songs[this.index];
+    const at = song ? this.queue.lastIndexOf(song.id) : -1;
+    if (at < 0) return;
+    this.queue.splice(at, 1);
     this.renderList();
   }
 
@@ -126,15 +101,6 @@ export class SongBook {
     }, SCORE_DELAY);
   }
 
-  renderEntry() {
-    const { entry, led } = this.els;
-    const current = this.songs.find((s) => s.id === this.currentId);
-    const shown = this.typed ? this.typed.padEnd(4, "-") : current?.number ?? "----";
-    led.textContent = shown;
-    led.classList.toggle("typing", !!this.typed);
-    entry.textContent = `No. ${this.typed ? this.typed.padEnd(4, "-") : this.songs[this.index]?.number ?? "----"}`;
-  }
-
   renderList() {
     const { list, queue, queueLed } = this.els;
     list.replaceChildren(
@@ -146,25 +112,23 @@ export class SongBook {
         if (i === this.index) row.classList.add("selected");
         if (s.id === this.currentId) row.classList.add("current");
         const reserved = this.queue.filter((id) => id === s.id).length;
-        row.innerHTML = `<span class="kmenu-no"></span><span class="kmenu-song"></span><span class="kmenu-artist"></span>`;
-        row.children[0].textContent = s.number;
-        row.children[1].textContent = s.title + (reserved ? ` ♦${reserved > 1 ? reserved : ""}` : "");
-        row.children[2].textContent = s.artist ?? "";
+        row.innerHTML = `<span class="kmenu-song"></span><span class="kmenu-artist"></span>`;
+        row.children[0].textContent = s.title + (reserved ? ` ♦${reserved > 1 ? reserved : ""}` : "");
+        row.children[1].textContent = s.artist ?? "";
         // First click highlights, a click on the highlighted row sings it.
         row.addEventListener("click", () => {
           if (this.index === i) return this.enter();
           this.index = i;
-          this.typed = "";
-          this.renderEntry();
           this.renderList();
         });
         return row;
       }),
     );
     list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
-    const numbers = this.queue.map((id) => this.songs.find((s) => s.id === id)?.number).filter(Boolean);
-    queue.textContent = `RESERVED: ${numbers.length ? numbers.join("  ") : "none"}`;
+    const titles = this.queue.map((id) => this.songs.find((s) => s.id === id)?.title).filter(Boolean);
+    queue.textContent = `RESERVED: ${titles.length ? titles.join(" · ") : "none"}`;
     queueLed.textContent = String(this.queue.length).padStart(2, "0");
+    if (this.els.unreserve) this.els.unreserve.disabled = !this.queue.includes(this.songs[this.index]?.id);
   }
 
   /** Typing on the computer keyboard works like the machine's remote. */
@@ -174,13 +138,12 @@ export class SongBook {
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     const key = e.key;
     let handled = true;
-    if (/^[0-9]$/.test(key)) this.digit(key);
-    else if (key === "Backspace") this.clear();
-    else if (key === "ArrowUp" && this.isOpen) this.move(-1);
+    if (key === "ArrowUp" && this.isOpen) this.move(-1);
     else if (key === "ArrowDown" && this.isOpen) this.move(1);
     else if (key === "Enter" && this.isOpen && tag !== "BUTTON") this.enter();
     else if (key === "Escape" && this.isOpen) this.close();
     else if (key === "r" || key === "R") this.reserve();
+    else if (key === "u" || key === "U") this.unreserve();
     else if (key === "s" || key === "S") this.toggle();
     else handled = false;
     if (handled) e.preventDefault();

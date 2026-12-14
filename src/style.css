@@ -116,9 +116,7 @@ body {
   text-shadow: 0 0 6px rgba(255, 50, 50, 0.85), 0 0 14px rgba(255, 30, 30, 0.45);
   font-variant-numeric: tabular-nums;
 }
-.led.typing { animation: led-blink 1s steps(2) infinite; }
 .led-small { min-width: 2.6ch; font-size: 1.2rem; color: #ffb12e; text-shadow: 0 0 6px rgba(255, 170, 40, 0.8); }
-@keyframes led-blink { 50% { opacity: 0.45; } }
 .lamp {
   width: 18px;
   height: 18px;
@@ -271,11 +269,10 @@ body {
   font-family: Verdana, Tahoma, sans-serif;
 }
 .kmenu-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 2%; }
-.kmenu-title, .kmenu-entry, .kscore-label, .kscore-value, .kscore-notes {
+.kmenu-title, .kscore-label, .kscore-value, .kscore-notes {
   text-shadow: -2px -2px 0 #05030a, 2px -2px 0 #05030a, -2px 2px 0 #05030a, 2px 2px 0 #05030a, 3px 3px 2px rgba(0, 0, 0, 0.6);
 }
 .kmenu-title { font-family: "Arial Black", Arial, sans-serif; font-size: clamp(1.1rem, 3.2vw, 2rem); color: #ffe95a; letter-spacing: 0.08em; }
-.kmenu-entry { font-family: "Courier New", ui-monospace, monospace; font-weight: 700; font-size: clamp(0.95rem, 2.4vw, 1.5rem); color: #8fe8ff; }
 .kmenu-list {
   flex: 1;
   margin: 0;
@@ -288,7 +285,7 @@ body {
 }
 .kmenu-row {
   display: grid;
-  grid-template-columns: 5.5ch 1fr minmax(0, 0.8fr);
+  grid-template-columns: 1fr minmax(0, 0.8fr);
   gap: 3%;
   align-items: center;
   padding: 0.45em 0.6em;
@@ -305,9 +302,8 @@ body {
   text-shadow: none;
   box-shadow: 0 0 12px rgba(255, 220, 80, 0.6);
 }
-.kmenu-row.current .kmenu-no::before { content: "▶ "; }
-.kmenu-no { font-family: "Courier New", ui-monospace, monospace; color: #ff8fb0; white-space: nowrap; }
-.kmenu-row.selected .kmenu-no { color: #b5124a; }
+.kmenu-row.current .kmenu-song::before { content: "▶ "; color: #ff8fb0; }
+.kmenu-row.selected.current .kmenu-song::before { color: #b5124a; }
 .kmenu-song, .kmenu-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kmenu-artist { color: #8fe8ff; font-weight: 400; }
 .kmenu-row.selected .kmenu-artist { color: #3a2a70; }
@@ -398,9 +394,6 @@ button { font: inherit; cursor: pointer; }
 .key-red { background: linear-gradient(#ff8080, #d33a3a 60%, #a52626); color: #2a0505; }
 .key-blue { background: linear-gradient(#7fb6ff, #2f6fd6 60%, #2457aa); color: #04122e; }
 .key-yellow { background: linear-gradient(#fff08a, #f0c03c 60%, #c99a1c); color: #2a1e00; }
-.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
-.key-num { font-family: "Courier New", ui-monospace, monospace; font-size: 1.05rem; padding: 8px 0; }
-.keypad .key-red, .keypad .key-green { font-size: 0.72rem; padding: 8px 0; }
 
 .console-field, .console-check { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: #d8d4e8; }
 .console-check input { accent-color: var(--accent); width: 16px; height: 16px; }

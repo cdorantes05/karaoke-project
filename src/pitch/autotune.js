@@ -24,24 +24,68 @@ export const AUTOTUNE_DEFAULTS = {
   natural: true, // keep the singer's vibrato and expression, centred on the right note (false = flat "auto-tune" sound)
   strength: 1, // how far to move each note onto the target: 0 = untouched, 0.5 = halfway, 1 = all the way
   snapWindow: 0.15, // a sung moment this close to a note (early or late entry) is tuned to it
+  weakClarity: 0.6, // a loud frame this clear (but under minClarity) can still be tuned inside a short dropout
+  fillGap: 0.15, // seconds: dropouts this short between two tracked stretches are filled in (0 = off)
 };
 
 function median3(a, b, c) {
   return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 }
 
+/**
+ * Fill short dropouts in a pitch track, in place. Shaky, breathy or strained singing often dips
+ * under minClarity for a few frames in the middle of a note, and frames that aren't tracked
+ * aren't tuned, so those moments played back out of tune. Inside a run of untracked frames no
+ * longer than maxGap frames, with tracked pitch on both sides, each weak frame (loud, with a
+ * pitch at weakClarity or better) gets a pitch: its own if it lies within a semitone and a half
+ * of the line between the two sides, else that line (a glide in log frequency). Frames with no
+ * weak pitch (silence, breaths, "s" and "f" sounds) stay unvoiced, so they're never shifted.
+ * freqs: confident pitch per frame (0 = none); weak: weak pitch per frame (0 = none).
+ */
+export function fillDropouts(freqs, weak, maxGap) {
+  const n = freqs.length;
+  let k = 0;
+  while (k < n) {
+    if (freqs[k]) {
+      k++;
+      continue;
+    }
+    let end = k;
+    while (end < n && !freqs[end]) end++;
+    const before = k - 1;
+    if (before >= 0 && end < n && end - k <= maxGap) {
+      const a = Math.log2(freqs[before]);
+      const b = Math.log2(freqs[end]);
+      for (let j = k; j < end; j++) {
+        if (!weak[j]) continue;
+        const line = a + ((b - a) * (j - before)) / (end - before);
+        const own = Math.log2(weak[j]);
+        freqs[j] = 2 ** (Math.abs(own - line) <= 1.5 / 12 ? own : line);
+      }
+    }
+    k = end;
+  }
+  return freqs;
+}
+
 /** Pitch track of the whole recording: Float64Array of frequencies per hop (0 = unvoiced). */
 export function trackPitch(samples, sampleRate, options = AUTOTUNE_DEFAULTS) {
   const { window, hop } = options;
+  const weakClarity = options.weakClarity ?? AUTOTUNE_DEFAULTS.weakClarity;
+  const fillGap = options.fillGap ?? AUTOTUNE_DEFAULTS.fillGap;
   const frames = Math.max(0, Math.floor((samples.length - window) / hop) + 1);
   const raw = new Float64Array(frames);
+  const weak = new Float64Array(frames);
   const detector = PitchDetector.forFloat32Array(window);
   for (let k = 0; k < frames; k++) {
     const buf = samples.subarray(k * hop, k * hop + window);
     if (rms(buf) < options.minVolume) continue;
     const [f, clarity] = detector.findPitch(buf, sampleRate);
-    if (clarity >= options.minClarity && f >= options.minFrequency && f <= options.maxFrequency) raw[k] = f;
+    if (f < options.minFrequency || f > options.maxFrequency) continue;
+    if (clarity >= options.minClarity) raw[k] = f;
+    else if (clarity >= weakClarity) weak[k] = f;
   }
+  if (fillGap > 0) fillDropouts(raw, weak, Math.round((fillGap * sampleRate) / hop));
   // A 3-frame median removes single-frame octave slips without flattening vibrato much.
   const freqs = new Float64Array(frames);
   for (let k = 0; k < frames; k++) {
@@ -286,6 +330,19 @@ export function autotune(samples, sampleRate, notes, from, options = {}) {
       averageCorrection: voiced ? centsSum / voiced : 0, // cents moved, on average
     },
   };
+}
+
+/**
+ * Two copies of a vocal, one detuned up and one down by `cents`, with the timing unchanged:
+ * the "vocal doubles" a mix engineer pans hard left and right under a lead. The pitch is
+ * tracked once and both copies are shifted with the same PSOLA as the correction.
+ * Returns { up, down } (Float32Arrays the length of samples).
+ */
+export function detunePair(samples, sampleRate, cents, options = {}) {
+  const opts = { ...AUTOTUNE_DEFAULTS, ...options };
+  const freqs = trackPitch(samples, sampleRate, opts);
+  const shifted = (c) => psola(samples, sampleRate, freqs, new Float64Array(freqs.length).fill(2 ** (c / 1200)), opts);
+  return { up: shifted(cents), down: shifted(-cents) };
 }
 
 /** 16-bit PCM WAV bytes (ArrayBuffer) from one Float32Array (mono) or an array of channels. */

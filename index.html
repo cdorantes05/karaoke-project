@@ -8,17 +8,13 @@
   </head>
   <body>
     <main class="cabinet">
-      <!-- Top of the machine: brand badge and the LED song-number display -->
+      <!-- Top of the machine: brand badge and the LED display -->
       <header class="machine-top">
         <div class="badge">
           <span class="badge-star" aria-hidden="true">★</span>
           <h1>Karaoke <em>Pitch Coach</em></h1>
         </div>
         <div class="led-panel" aria-live="polite">
-          <div class="led-cell">
-            <span class="led-label">Song No.</span>
-            <span id="led-number" class="led">----</span>
-          </div>
           <div class="led-cell">
             <span class="led-label">Reserved</span>
             <span id="led-queue" class="led led-small">00</span>
@@ -42,11 +38,10 @@
           <div id="kmenu" class="kmenu" hidden>
             <div class="kmenu-head">
               <span class="kmenu-title">SONG SELECT</span>
-              <span id="kmenu-entry" class="kmenu-entry">No. ----</span>
             </div>
             <ol id="kmenu-list" class="kmenu-list" role="listbox" aria-label="Songs"></ol>
             <div id="kmenu-queue" class="kmenu-queue">RESERVED: none</div>
-            <div class="kmenu-help">▲▼ choose · ENTER sing · R reserve · type a song number</div>
+            <div class="kmenu-help">▲▼ choose · ENTER sing · R reserve · U unreserve</div>
           </div>
           <div class="kbar">
             <span class="kbar-gem" aria-hidden="true"></span>
@@ -71,30 +66,9 @@
             <button id="songs-btn" class="key key-blue" title="Open the song list (S)">☰ Songs</button>
             <button id="ref-play" class="key key-green" disabled>▶ Start</button>
             <button id="ref-restart" class="key" disabled>⏮ Restart</button>
+            <button id="reserve-btn" class="key key-yellow" title="Add the highlighted song to the queue (R)">＋ Reserve</button>
+            <button id="unreserve-btn" class="key" title="Take the highlighted song out of the queue (U)" disabled>－ Unreserve</button>
           </div>
-          <label id="stem-label" class="console-field" hidden>Audio
-            <select id="stem-select"><option value="">None</option></select>
-          </label>
-          <label class="console-check"><input id="ref-synth" type="checkbox" checked /> Guide melody</label>
-        </div>
-
-        <div class="panel keypad-panel">
-          <span class="panel-label">Song number</span>
-          <div class="keypad" id="keypad">
-            <button class="key key-num" data-key="1">1</button>
-            <button class="key key-num" data-key="2">2</button>
-            <button class="key key-num" data-key="3">3</button>
-            <button class="key key-num" data-key="4">4</button>
-            <button class="key key-num" data-key="5">5</button>
-            <button class="key key-num" data-key="6">6</button>
-            <button class="key key-num" data-key="7">7</button>
-            <button class="key key-num" data-key="8">8</button>
-            <button class="key key-num" data-key="9">9</button>
-            <button class="key key-red" data-key="clear" title="Clear the number (Backspace)">CLR</button>
-            <button class="key key-num" data-key="0">0</button>
-            <button class="key key-green" data-key="enter" title="Sing this song (Enter)">ENTER</button>
-          </div>
-          <button class="key key-yellow reserve" data-key="reserve" title="Add to the queue (R)">＋ Reserve</button>
         </div>
 
         <div class="panel mic-panel">
@@ -103,8 +77,9 @@
             <button id="mic-btn" class="key key-green">🎤 Mic on</button>
             <button id="stop-btn" class="key key-red" disabled>Mic off</button>
           </div>
-          <label class="console-check" title="Plays your voice back to you live, moved onto the song's note. About 25 ms behind."><input id="monitor-check" type="checkbox" /> Hear yourself in tune <span class="hint">(headphones)</span></label>
-          <label class="console-field" title="The studio-voice mix used for hearing yourself and for your takes">Vocal style <select id="voice-style"></select></label>
+          <label class="console-field" title="The microphone to sing into">Input <select id="input-select"><option value="">Default microphone</option></select></label>
+          <label id="output-label" class="console-field" title="Where the song, your live voice and listen-back play: pick your headphones">Output <select id="output-select"><option value="">Default output</option></select></label>
+          <label class="console-check" title="Hear your voice live as you sing, autotuned onto the song's notes with the pop studio sound, about 25 ms behind. Use headphones: speakers feed back into the mic, and Bluetooth adds a noticeable delay."><input id="monitor-check" type="checkbox" /> 🎧 Live autotune <span class="hint">(headphones)</span></label>
           <label class="console-field tune-strength" title="How far your voice is moved onto the song's notes, live and in your takes. 0% turns correction off.">Tuning <input id="tune-strength" type="range" min="0" max="100" step="5" value="100" /> <span id="tune-strength-label">100%</span></label>
         </div>
 
@@ -113,9 +88,9 @@
           <div class="keys">
             <button id="listen-btn" class="key key-blue" disabled>🎧 Listen back</button>
           </div>
-          <label class="console-check" title="Your take moved onto the song's notes, mixed in the vocal style you picked"><input id="take-tuned" type="checkbox" checked /> Studio voice</label>
-          <label class="console-check" title="Play the song's backing (instrumental, or the melody synth) under your voice"><input id="take-music" type="checkbox" checked /> With the music</label>
-          <label id="take-harmonies-label" class="console-check" title="Play the original singers' harmonies (the backing vocals, without the lead) while you sing with the instrumental, and under your take" hidden><input id="take-harmonies" type="checkbox" checked /> Harmonies</label>
+          <label class="console-check" title="Your take moved onto the song's notes, with pop-vocal EQ, compression and reverb"><input id="take-tuned" type="checkbox" checked /> Studio voice</label>
+          <label class="console-check" title="Play the instrumental (or the melody synth) under your voice"><input id="take-music" type="checkbox" checked /> With the music</label>
+          <label id="take-doubles-label" class="console-check" title="Two quiet copies of the original singer's vocal under your take, detuned slightly up and down and panned hard left and right. They thicken your voice and cover the tuning's digital edges. They only play where you sang." hidden><input id="take-doubles" type="checkbox" checked /> Vocal doubles</label>
           <a id="take-save" hidden>Save recording</a>
           <span id="take-info" class="take-info">Sing along with the mic on to record a take.</span>
         </div>

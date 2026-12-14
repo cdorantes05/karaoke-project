@@ -1,4 +1,4 @@
-// "Reference melody" panel: pick a song, play the melody synth and/or audio stems,
+// "Reference melody" panel: pick a song, play its instrumental (or the melody synth for songs without one),
 // and watch the piano roll and lyrics. While a song plays, mic readings passed to
 // scoreFrame() are compared with the target note, drawn on the roll and scored,
 // and the voice is recorded (a "take") so the singer can listen back to their voice alone.
@@ -11,7 +11,7 @@ import { Scenery } from "./karaoke/scenery.js";
 import { SongBook } from "./karaoke/songbook.js";
 import { midiToNoteName } from "./pitch/notes.js";
 import { ScoreKeeper, describeTendency } from "./melody/score.js";
-import { activeLevelDb, harmonyGain } from "./melody/mix.js";
+import { activeLevelDb, harmonyGain, voiceGate } from "./melody/mix.js";
 import { encodeWav } from "./pitch/autotune.js";
 import { renderStudioVoice, styleSettings, DEFAULT_STYLE } from "./pitch/voicefx.js";
 
@@ -20,9 +20,6 @@ const els = {
   song: $("song-select"),
   play: $("ref-play"),
   restart: $("ref-restart"),
-  synth: $("ref-synth"),
-  stemLabel: $("stem-label"),
-  stem: $("stem-select"),
   info: $("ref-info"),
   roll: $("roll"),
   seek: $("ref-seek"),
@@ -34,8 +31,8 @@ const els = {
   save: $("take-save"),
   tuned: $("take-tuned"),
   music: $("take-music"),
-  harmonies: $("take-harmonies"),
-  harmoniesLabel: $("take-harmonies-label"),
+  doubles: $("take-doubles"),
+  doublesLabel: $("take-doubles-label"),
   takeInfo: $("take-info"),
 };
 
@@ -43,19 +40,13 @@ const els = {
 // (analysis window + smoothing), so compare against slightly earlier song time.
 const MIC_LATENCY = 0.05;
 
-const STEM_LABELS = {
-  original: "Original recording",
-  instrumental: "Instrumental (no vocals)",
-  vocals: "Vocals only",
-  backing: "Backing vocals (harmonies)",
-};
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 const player = new ReferencePlayer(update);
 const screen = new KaraokeScreen({ lyrics: els.lyrics, bar: $("kbar-text"), clock: $("kbar-clock") });
 new Scenery($("scenery"), $("scenery-video"));
 const songBook = new SongBook(
-  { menu: $("kmenu"), list: $("kmenu-list"), entry: $("kmenu-entry"), queue: $("kmenu-queue"), led: $("led-number"), queueLed: $("led-queue") },
+  { menu: $("kmenu"), list: $("kmenu-list"), queue: $("kmenu-queue"), queueLed: $("led-queue"), unreserve: $("unreserve-btn") },
   {
     load: (id) => {
       els.song.value = id;
@@ -130,6 +121,11 @@ export function isListeningBack() {
   return listening;
 }
 
+/** Send the song, listen-back and doubles to this output device ("" = system default). */
+export function setOutputDevice(sinkId) {
+  return player.setOutput(sinkId);
+}
+
 /** main.js calls this with the input's MediaStream when it starts, and null when it stops. */
 export function setVoiceStream(stream, label = "") {
   voiceStream = stream;
@@ -190,6 +186,8 @@ function setTake(blob, from, seconds, label) {
   els.takeInfo.textContent = info;
   updateSaveLink();
   tuneTake(take);
+  // Start on the vocal doubles now, so they're ready by the time the singer listens back.
+  if (els.doubles.checked && player.stems.includes("vocals")) vocalDoubles().catch(() => {});
 }
 
 /** The recording the singer hears and saves: the pitch-corrected one when ticked and ready. */
@@ -340,39 +338,103 @@ function clearTake() {
 }
 
 /** The music to play under a take: the instrumental if the song has one, else the melody synth,
- * plus the original singers' harmonies when the song has them and "Harmonies" is ticked. */
+ * plus the vocal doubles when ticked. */
 async function backing() {
   const music = player.stems.includes("instrumental") ? { stem: "instrumental", synth: false, stemVolume: MUSIC_VOLUME } : { stem: null, synth: true };
-  return { ...(els.music.checked ? music : { stem: null, synth: false }), extras: await harmonyLayer(MUSIC_VOLUME) };
+  return {
+    ...(els.music.checked ? music : { stem: null, synth: false }),
+    extras: await doubleLayers(MUSIC_VOLUME),
+  };
+}
+
+// --- Vocal doubles under a take --------------------------------------------
+// Two copies of the original singer's vocal, detuned in opposite directions, panned hard left and
+// right and tucked well under the music. Under the singer's take they thicken the voice and mask
+// the pitch correction's digital warble, the way a mix engineer doubles a lead.
+
+const DOUBLE_CENTS = 8; // each copy's detune; 5-15 cents is the usual doubling range
+const DOUBLES_BELOW_DB = 12; // how far under the music each copy sits
+let doublesCache = {}; // songId -> Promise<{ up, down }>: the detuned copies as AudioBuffers
+
+/** The song's detuned vocal copies, made once per song in a worker. */
+function vocalDoubles() {
+  const id = player.songId;
+  doublesCache[id] ??= (async () => {
+    const vocals = await player.loadStem("vocals");
+    const samples = new Float32Array(vocals.length);
+    for (let c = 0; c < vocals.numberOfChannels; c++) {
+      const ch = vocals.getChannelData(c);
+      for (let i = 0; i < ch.length; i++) samples[i] += ch[i] / vocals.numberOfChannels;
+    }
+    const worker = new Worker(new URL("./pitch/doubles.worker.js", import.meta.url), { type: "module" });
+    try {
+      const { up, down } = await new Promise((resolve, reject) => {
+        worker.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data));
+        worker.onerror = (e) => reject(new Error(e.message || "couldn’t make the vocal doubles"));
+        worker.postMessage({ samples, sampleRate: vocals.sampleRate, cents: DOUBLE_CENTS }, [samples.buffer]);
+      });
+      const toBuffer = (data) => {
+        const buffer = player.ensureContext().createBuffer(1, data.length, vocals.sampleRate);
+        buffer.copyToChannel(data, 0);
+        return buffer;
+      };
+      return { up: toBuffer(up), down: toBuffer(down) };
+    } finally {
+      worker.terminate();
+    }
+  })().catch((err) => {
+    delete doublesCache[id]; // try again next time
+    throw err;
+  });
+  return doublesCache[id];
+}
+
+/** The doubles as two extra layers for player.play, gated to where the take has singing. */
+async function doubleLayers(musicGain) {
+  if (!els.doubles.checked || !player.stems.includes("vocals") || !take) return [];
+  const t = take;
+  let parts;
+  try {
+    parts = await Promise.all([vocalDoubles(), doublesVolume(musicGain), takeGate(t)]);
+  } catch (err) {
+    // Listen back without them rather than not at all.
+    els.takeInfo.textContent = `${t.info} · couldn’t make the vocal doubles: ${err.message}`;
+    return [];
+  }
+  const [{ up, down }, volume, gate] = parts;
+  return [
+    { buffer: up, volume, pan: -1, gate },
+    { buffer: down, volume, pan: 1, gate },
+  ];
+}
+
+/** Gain that puts each copy DOUBLES_BELOW_DB under the music. */
+async function doublesVolume(musicGain) {
+  const id = player.songId;
+  if (!(id in vocalLevels)) {
+    const [vocals, music] = await Promise.all([
+      player.loadStem("vocals"),
+      player.stems.includes("instrumental") ? player.loadStem("instrumental") : null,
+    ]);
+    vocalLevels[id] = { vocals: levelOf(vocals), instrumental: music ? levelOf(music) : -20 };
+  }
+  const { vocals, instrumental } = vocalLevels[id];
+  return harmonyGain(vocals, instrumental, musicGain, { belowDb: DOUBLES_BELOW_DB, min: 0.02, max: 2 });
+}
+let vocalLevels = {}; // songId -> { vocals, instrumental }: active levels in dB
+
+const levelOf = (buffer) => activeLevelDb(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate);
+
+/** Where the take has singing, as a gate for the doubles (in song time). */
+async function takeGate(t) {
+  if (!t.gate) {
+    const buffer = await takeBuffer(t);
+    t.gate = { curve: voiceGate(buffer.getChannelData(0), buffer.sampleRate), step: 0.02, at: t.from };
+  }
+  return t.gate;
 }
 
 const MUSIC_VOLUME = 0.7; // the instrumental under a take
-const HARMONY_LIFT_DB = 3; // harmonies a little above the instrumental, so they stand out under a voice
-let stemLevels = {}; // songId -> { backing, instrumental }: active levels in dB
-
-/** The original singers' harmonies as an extra layer for player.play, when the song has them and
- * "Harmonies" is ticked. musicGain: the volume the instrumental plays at alongside them. */
-async function harmonyLayer(musicGain) {
-  if (!els.harmonies.checked || !player.stems.includes("backing")) return [];
-  return [{ stem: "backing", volume: await harmonyVolume(musicGain) }];
-}
-
-/** Gain that puts the song's harmonies a little above its instrumental (they're separated much quieter). */
-async function harmonyVolume(musicGain) {
-  const id = player.songId;
-  if (!(id in stemLevels)) {
-    const level = (buffer) =>
-      buffer ? activeLevelDb(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), buffer.sampleRate) : null;
-    const [backingBuf, musicBuf] = await Promise.all([
-      player.loadStem("backing"),
-      player.stems.includes("instrumental") ? player.loadStem("instrumental") : null,
-    ]);
-    stemLevels[id] = { backing: level(backingBuf), instrumental: musicBuf ? level(musicBuf) : -20 };
-  }
-  const { backing, instrumental } = stemLevels[id];
-  return harmonyGain(backing, instrumental, musicGain, { belowDb: -HARMONY_LIFT_DB });
-}
-
 /** Play the last take from where it was sung, over the music if "With the music" is ticked.
  * The player keeps the piano roll and the singer's pitch line moving with the voice. */
 async function listenBack(at = take?.from) {
@@ -421,7 +483,11 @@ function update(t, playing = player.playing) {
   if (document.activeElement !== els.seek) els.seek.value = t;
   const note = noteAt(melody, t);
   els.target.textContent = `Target: ${note ? midiToNoteName(note.midi) : "–"}`;
-  els.play.textContent = playing ? "⏸ Pause" : "▶ Start";
+  // Start and Listen back are separate: Start only shows Pause while you're singing, and
+  // Listen back waits until the song is stopped.
+  const singing = playing && !listening;
+  els.play.textContent = singing ? "⏸ Pause" : "▶ Start";
+  els.listen.disabled = !take || singing;
   screen.render(t, duration);
   if (playing) {
     songBook.close();
@@ -466,13 +532,7 @@ async function selectSong(id) {
     keeper = new ScoreKeeper(melody);
     trail = [];
     clearTake();
-    els.stem.replaceChildren(new Option("None", ""));
-    for (const stem of player.stems) els.stem.add(new Option(STEM_LABELS[stem] ?? stem, stem));
-    els.stemLabel.hidden = player.stems.length === 0;
-    els.harmoniesLabel.hidden = !player.stems.includes("backing");
-    // Karaoke: sing over the instrumental (with the harmonies) when the song has one.
-    if (player.stems.includes("instrumental")) els.stem.value = "instrumental";
-    else if (player.stems.includes("vocals")) els.stem.value = "vocals";
+    els.doublesLabel.hidden = !player.stems.includes("vocals");
     const range = `${midiToNoteName(melody.range.low)}–${midiToNoteName(melody.range.high)}`;
     els.info.textContent = `${melody.title}${melody.artist ? ` · ${melody.artist}` : ""} · ${melody.notes.length} notes · range ${range} · from ${melody.source}`;
     els.play.disabled = els.restart.disabled = false;
@@ -486,10 +546,10 @@ async function play(from) {
   stopListening();
   if (from === 0) resetScore(); // a fresh run through the song gets a fresh score
   try {
-    const stem = els.stem.value || null;
-    // Add the harmonies under the singer unless the chosen audio already has them (original, vocals).
-    const extras = stem === "instrumental" || stem === null ? await harmonyLayer(1) : [];
-    await player.play({ from, stem, synth: els.synth.checked, extras });
+    // Karaoke: always sing over the instrumental when the song has one.
+    const stem = player.stems.includes("instrumental") ? "instrumental" : null;
+    // The melody synth only stands in for songs that have no instrumental.
+    await player.play({ from, stem, synth: stem === null });
     startTake();
   } catch (err) {
     els.info.textContent = err.message;
@@ -498,7 +558,12 @@ async function play(from) {
 }
 
 els.play.addEventListener("click", () => {
-  if (player.playing) {
+  if (listening) {
+    // Start while listening back: stop the take and sing from that spot.
+    const at = player.time;
+    stopListening();
+    play(at >= player.duration ? 0 : at);
+  } else if (player.playing) {
     player.stop();
     update(player.time, false);
   } else {
@@ -519,13 +584,8 @@ els.seek.addEventListener("input", () => {
     update(t, false);
   }
 });
-// Changing synth/stem while playing restarts from the same spot with the new mix.
-for (const el of [els.synth, els.stem]) el.addEventListener("change", () => player.playing && !listening && play(player.time));
 els.listen.addEventListener("click", () => (listening ? stopListening() : listenBack()));
-els.harmonies.addEventListener("change", () => {
-  if (listening) els.music.dispatchEvent(new Event("change")); // restarts listen-back with the new mix
-  else if (player.playing) play(player.time);
-});
+els.doubles.addEventListener("change", () => listening && els.music.dispatchEvent(new Event("change")));
 els.music.addEventListener("change", () => {
   // Restart from the same spot with or without the music.
   if (!listening) return;
@@ -539,15 +599,8 @@ els.tuned.addEventListener("change", () => {
 });
 window.addEventListener("resize", () => update(player.time));
 $("songs-btn").addEventListener("click", () => songBook.toggle());
-// The console keypad: digits, CLR, ENTER and RESERVE.
-$("keypad").parentElement.addEventListener("click", (e) => {
-  const key = e.target.closest("[data-key]")?.dataset.key;
-  if (!key) return;
-  if (key === "clear") songBook.clear();
-  else if (key === "enter") songBook.enter();
-  else if (key === "reserve") songBook.reserve();
-  else songBook.digit(key);
-});
+$("reserve-btn").addEventListener("click", () => songBook.reserve());
+$("unreserve-btn").addEventListener("click", () => songBook.unreserve());
 
 export async function initReference() {
   try {

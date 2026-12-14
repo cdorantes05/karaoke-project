@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autotune, trackPitch, targetNoteAt, correctedMidi, Corrector, psola } from "../src/pitch/autotune.js";
+import { autotune, trackPitch, fillDropouts, targetNoteAt, correctedMidi, Corrector, psola } from "../src/pitch/autotune.js";
 import { frequencyToMidi, midiToFrequency } from "../src/pitch/notes.js";
+import { AUTOTUNE_DEFAULTS as DEFAULTS } from "../src/pitch/autotune.js";
 
 const SR = 48000;
 
@@ -210,4 +211,39 @@ test("Corrector.setStrength scales the shift and clamps to 0..1", () => {
   assert.equal(c.strength, 0);
   c.setStrength(NaN);
   assert.equal(c.strength, 1);
+});
+
+test("fillDropouts fills short gaps' weak frames and leaves the rest unvoiced", () => {
+  const freqs = Float64Array.from([200, 200, 0, 0, 0, 200, 0, 0]);
+  const weak = Float64Array.from([0, 0, 205, 600, 0, 0, 190, 0]);
+  fillDropouts(freqs, weak, 3);
+  assert.ok(Math.abs(freqs[2] - 205) < 1e-9, "its own pitch, close to the glide");
+  assert.ok(Math.abs(freqs[3] - 200) < 1e-9, "an outlier (an octave slip) is replaced by the glide");
+  assert.equal(freqs[4], 0, "no weak pitch: stays unvoiced");
+  assert.equal(freqs[6], 0, "no tracked pitch after it: not filled");
+
+  const long = Float64Array.from([200, 0, 0, 0, 0, 200]);
+  fillDropouts(long, Float64Array.from([0, 200, 200, 200, 200, 0]), 3);
+  assert.deepEqual(Array.from(long), [200, 0, 0, 0, 0, 200], "a gap longer than maxGap is left alone");
+
+  const slide = Float64Array.from([200, 0, 400]);
+  fillDropouts(slide, Float64Array.from([0, 360, 0]), 3);
+  assert.ok(Math.abs(slide[1] - 200 * Math.SQRT2) < 1e-6, "between two notes the glide is in log frequency");
+});
+
+test("a noisy moment mid-note is still tracked and tuned", () => {
+  let seed = 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  const sung = voice(1.2, () => 215); // a flat A3
+  for (let i = Math.round(0.5 * SR); i < Math.round(0.58 * SR); i++) sung[i] += 0.21 * rnd(); // a breathy, strained moment
+  const inBurst = (freqs) => freqs.filter((_, k) => Math.abs((k * 256 + 1024) / SR - 0.54) < 0.02);
+  const before = inBurst(Array.from(trackPitch(sung, SR, { ...DEFAULTS, fillGap: 0 })));
+  assert.ok(before.some((f) => f === 0), "without filling the noisy frames drop out");
+  const after = inBurst(Array.from(trackPitch(sung, SR)));
+  assert.ok(after.every((f) => Math.abs(f - 215) < 5), `filled near 215 Hz: ${after.map((f) => f.toFixed(0))}`);
+
+  const notes = [{ start: 0, end: 1.2, midi: 57 }];
+  const { samples } = autotune(sung, SR, notes, 0);
+  const tuned = medianMidi(samples, 0.52, 0.56);
+  assert.ok(Math.abs(tuned - 57) < 0.15, `noisy moment tuned onto A3, got ${tuned}`);
 });

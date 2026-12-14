@@ -1,16 +1,18 @@
+import liveTuneUrl from "./pitch/livetune.worklet.js?worker&url";
 import { PitchTracker } from "./pitch/tracker.js";
 // Vite bundles the live-correction worklet (and pitchy with it) into its own file and gives its URL.
-import liveTuneUrl from "./pitch/livetune.worklet.js?worker&url";
 import { midiToNoteName } from "./pitch/notes.js";
-import { initReference, scoreFrame, setVoiceStream, isListeningBack, setVoiceSettings, setTuneStrength } from "./reference.js";
-import { VOCAL_STYLES, DEFAULT_STYLE, styleSettings } from "./pitch/voicefx.js";
+import { initReference, scoreFrame, setVoiceStream, isListeningBack, setVoiceSettings, setTuneStrength, setOutputDevice } from "./reference.js";
+import { styleSettings } from "./pitch/voicefx.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
   micBtn: $("mic-btn"),
-  toneBtn: $("tone-btn"),
   monitor: $("monitor-check"),
-  voiceStyle: $("voice-style"),
+  input: $("input-select"),
+  output: $("output-select"),
+  outputLabel: $("output-label"),
+  toneBtn: $("tone-btn"),
   tuneStrength: $("tune-strength"),
   tuneStrengthLabel: $("tune-strength-label"),
   stopBtn: $("stop-btn"),
@@ -46,7 +48,8 @@ function render(reading) {
   const { pitch } = reading;
   // While a song plays, judge against the song's note instead of the nearest note.
   const target = scoreFrame(reading);
-  // Live correction tunes to the song's note, or the nearest semitone when there isn't one.
+  // Live autotune tunes to the song's note, or the nearest semitone when there isn't one,
+  // and goes quiet while a take plays back.
   tracker.setMonitorTarget(target ? target.note.midi : null);
   tracker.setMonitorMuted(isListeningBack());
   if (pitch) {
@@ -150,7 +153,8 @@ function setRunning(mode) {
 async function start(source) {
   try {
     history = [];
-    await tracker.start({ source, toneFrequency: Number(els.toneSlider.value) });
+    await tracker.start({ source, toneFrequency: Number(els.toneSlider.value), deviceId: els.input.value || localStorage.getItem("inputDevice") || "" });
+    if (source === "mic") listDevices(); // device names only show once the mic is allowed
     setVoiceStream(tracker.recordStream, tracker.inputLabel);
     setRunning(source);
     els.status.textContent =
@@ -179,27 +183,59 @@ els.stopBtn.addEventListener("click", async () => {
   render({ time: 0, volume: 0, clarity: 0, pitch: null });
   els.status.textContent = "Mic off.";
 });
+// Live autotune: hear yourself tuned while you sing.
 els.monitor.addEventListener("change", async () => {
   try {
     await tracker.setMonitor(els.monitor.checked);
+    if (els.monitor.checked && !tracker.running) els.status.textContent = "Live autotune is on: press MIC ON to hear yourself.";
   } catch (err) {
     els.monitor.checked = false;
-    els.status.textContent = `Couldn’t start live pitch correction: ${err.message}`;
+    els.status.textContent = `Couldn’t start live autotune: ${err.message}`;
   }
 });
-// Vocal style: one preset for the live monitor and the takes, remembered between visits.
-for (const [name, { label }] of Object.entries(VOCAL_STYLES)) els.voiceStyle.add(new Option(label, name));
-function applyVoiceStyle(name) {
-  const settings = styleSettings(name);
-  tracker.setVoiceSettings(settings);
-  setVoiceSettings(settings);
+
+// Input and output devices, remembered between visits.
+const canPickOutput = typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+els.outputLabel.hidden = !canPickOutput; // Safari and Firefox always use the system output
+async function listDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const fill = (select, kind, fallback, saved) => {
+    const current = select.value || localStorage.getItem(saved) || "";
+    select.replaceChildren(new Option(fallback, ""));
+    let n = 0;
+    for (const d of devices) {
+      if (d.kind !== kind || !d.deviceId || d.deviceId === "default" || d.deviceId === "communications") continue;
+      select.add(new Option(d.label || `${kind === "audioinput" ? "Microphone" : "Output"} ${++n}`, d.deviceId));
+    }
+    select.value = [...select.options].some((o) => o.value === current) ? current : "";
+  };
+  fill(els.input, "audioinput", "Default microphone", "inputDevice");
+  if (canPickOutput) fill(els.output, "audiooutput", "Default output", "outputDevice");
 }
-els.voiceStyle.value = VOCAL_STYLES[localStorage.getItem("voiceStyle")] ? localStorage.getItem("voiceStyle") : DEFAULT_STYLE;
-applyVoiceStyle(els.voiceStyle.value);
-els.voiceStyle.addEventListener("change", () => {
-  localStorage.setItem("voiceStyle", els.voiceStyle.value);
-  applyVoiceStyle(els.voiceStyle.value);
+async function applyOutput() {
+  try {
+    await Promise.all([tracker.setOutput(els.output.value), setOutputDevice(els.output.value)]);
+  } catch (err) {
+    els.status.textContent = `Couldn’t switch the output: ${err.message}`;
+  }
+}
+els.input.addEventListener("change", () => {
+  localStorage.setItem("inputDevice", els.input.value);
+  if (els.micBtn.disabled) start("mic"); // the mic is on: switch to the new one
 });
+els.output.addEventListener("change", () => {
+  localStorage.setItem("outputDevice", els.output.value);
+  applyOutput();
+});
+navigator.mediaDevices?.addEventListener?.("devicechange", listDevices);
+listDevices().then(() => canPickOutput && els.output.value && applyOutput());
+
+// Vocal style: always the pop preset, for live autotune and the takes.
+const voiceSettings = styleSettings("pop");
+tracker.setVoiceSettings(voiceSettings);
+setVoiceSettings(voiceSettings);
+localStorage.removeItem("voiceStyle"); // left over from when the style could be picked
 
 // Tuning strength: how far the voice is moved onto the note, live and in takes, remembered too.
 const savedStrength = Number(localStorage.getItem("tuneStrength"));

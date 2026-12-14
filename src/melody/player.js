@@ -44,8 +44,17 @@ export class ReferencePlayer {
   }
 
   ensureContext() {
-    if (!this.context) this.context = new AudioContext();
+    if (!this.context) {
+      this.context = new AudioContext();
+      if (this.sinkId) this.context.setSinkId?.(this.sinkId).catch(() => {});
+    }
     return this.context;
+  }
+
+  /** Play through this output device ("" = system default), where the browser supports it. */
+  async setOutput(sinkId) {
+    this.sinkId = sinkId;
+    if (this.context?.setSinkId) await this.context.setSinkId(sinkId);
   }
 
   async load(songId) {
@@ -83,13 +92,15 @@ export class ReferencePlayer {
   }
 
   /** stem: name of an audio stem or null; synth: play the melody notes as tones;
-   * extras: more stems to layer on top, as [{ stem, volume }] (e.g. the backing vocals). */
+   * extras: more layers on top, as [{ stem | buffer, volume, pan?, gate? }]: a stem by name (e.g. the
+   * backing vocals) or a ready AudioBuffer, panned -1 (left) to 1 (right), and gated by
+   * gate = { curve, step, at }: a gain curve, one value per `step` seconds from song time `at`. */
   async play({ from = 0, stem = null, synth = true, synthVolume = 0.25, stemVolume = 1, extras = [] } = {}) {
     this.stop();
     const ctx = this.ensureContext();
     await ctx.resume();
     const layers = [...(stem ? [{ stem, volume: stemVolume }] : []), ...extras];
-    const buffers = await Promise.all(layers.map((l) => this.loadStem(l.stem)));
+    const buffers = await Promise.all(layers.map((l) => l.buffer ?? this.loadStem(l.stem)));
 
     const lead = 0.1; // schedule slightly ahead so the first note isn't clipped
     this.startedAt = ctx.currentTime + lead;
@@ -102,7 +113,15 @@ export class ReferencePlayer {
       src.buffer = buffer;
       const volume = ctx.createGain();
       volume.gain.value = layer.volume;
-      src.connect(volume).connect(ctx.destination);
+      let out = src.connect(volume);
+      if (layer.gate) out = out.connect(this.gateNode(layer.gate, from));
+      if (layer.pan) {
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = layer.pan;
+        out = out.connect(pan);
+        this.nodes.push(pan);
+      }
+      out.connect(ctx.destination);
       this.nodes.push(volume);
       src.start(this.startedAt, from);
       this.nodes.push(src);
@@ -146,6 +165,18 @@ export class ReferencePlayer {
       this.rafId = requestAnimationFrame(tick);
     };
     tick();
+  }
+
+  /** A gain node that follows gate.curve in song time, for a run starting at song time `from`. */
+  gateNode({ curve, step, at = 0 }, from) {
+    const node = this.context.createGain();
+    // Curve value i is for song time at + i*step, which plays at startedAt + (that - from).
+    const first = Math.max(0, Math.ceil((from - at) / step));
+    const rest = curve.subarray(first);
+    node.gain.value = 0;
+    if (rest.length >= 2) node.gain.setValueCurveAtTime(rest, this.startedAt + at + first * step - from, (rest.length - 1) * step);
+    this.nodes.push(node);
+    return node;
   }
 
   stop() {

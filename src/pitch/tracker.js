@@ -77,10 +77,12 @@ export class PitchTracker {
     return this.context !== null;
   }
 
-  /** source: "mic" or "tone". toneFrequency only applies to "tone". */
-  async start({ source = "mic", toneFrequency = 440 } = {}) {
+  /** source: "mic" or "tone". toneFrequency only applies to "tone"; deviceId picks the mic
+   * (from enumerateDevices; empty for the system default). */
+  async start({ source = "mic", toneFrequency = 440, deviceId = "" } = {}) {
     await this.stop();
     this.context = new AudioContext();
+    await this.applyOutput();
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = this.options.fftSize;
     const recordTap = this.context.createMediaStreamDestination();
@@ -89,7 +91,12 @@ export class PitchTracker {
     if (source === "mic") {
       // Browser voice processing distorts pitch; turn it off for detection.
       this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: {
+          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}), // ideal: falls back if it's unplugged
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
       });
       // Not connected to the speakers, to avoid feedback.
       const mic = this.context.createMediaStreamSource(this.stream);
@@ -163,6 +170,17 @@ export class PitchTracker {
     this.monitor.gain.disconnect();
     this.monitor = null;
     if (this.toneDirect && this.context) this.toneDirect.connect(this.context.destination);
+  }
+
+  /** Send the live voice (and the test tone) to this output device ("" = system default).
+   * Needs AudioContext.setSinkId (Chrome and Edge); elsewhere it stays on the default output. */
+  async setOutput(sinkId) {
+    this.sinkId = sinkId;
+    await this.applyOutput();
+  }
+
+  async applyOutput() {
+    if (this.context?.setSinkId && (this.sinkId ?? "") !== (this.context.sinkId ?? "")) await this.context.setSinkId(this.sinkId ?? "");
   }
 
   /** Switch the monitor's studio-voice preset; swaps the effects in place if it's playing. */
