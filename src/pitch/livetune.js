@@ -8,7 +8,10 @@
 // - the pitch comes from the most recent window of audio (it can't look ahead), so the
 //   first few milliseconds of a new note are shifted by the previous note's amount;
 // - grains are at most half the delay long, so very low voices (below ~80 Hz) are
-//   corrected less cleanly.
+//   corrected less cleanly;
+// - short dropouts (a shaky or breathy moment mid-note) can't be bridged by looking at the pitch
+//   on both sides, as the offline fillDropouts does, so a weak frame is held to the last clear
+//   pitch instead: its own pitch if it's within a semitone and a half of that, else that pitch.
 
 import { PitchDetector } from "pitchy";
 import { rms } from "./tracker.js";
@@ -26,6 +29,8 @@ export const LIVETUNE_DEFAULTS = {
   retune: 0.05, // seconds to glide onto a new note (same as the offline take)
   natural: true, // keep vibrato and expression (see Corrector in autotune.js)
   strength: 1, // 0..1, how far onto the note (see Corrector in autotune.js)
+  weakClarity: 0.6, // a loud frame this clear (but under minClarity) is still tuned in a short dropout
+  fillGap: 0.15, // seconds after the last clear pitch that weak frames are still tuned (0 = off)
 };
 
 const RING = 1 << 15; // must hold the delay plus the analysis window
@@ -38,6 +43,7 @@ export class LiveTuner {
     const { window, hop, latency, retune } = this.options;
     this.delay = Math.round(latency * sampleRate);
     this.maxHalf = Math.floor(this.delay / 2);
+    this.fillHops = Math.round((this.options.fillGap * sampleRate) / hop);
     this.unvoicedPeriod = Math.round(sampleRate * 0.005);
     this.corrector = new Corrector(hop / sampleRate, { retune, natural: this.options.natural, strength: this.options.strength });
     this.detector = PitchDetector.forFloat32Array(window);
@@ -56,6 +62,8 @@ export class LiveTuner {
     this.weight.fill(0);
     this.n = 0; // samples received
     this.freq = 0; // latest detected pitch (0 = unvoiced)
+    this.lastClear = 0; // the last pitch detected at minClarity or better (0 = none)
+    this.sinceClear = Infinity; // hops since then
     this.shift = null; // correction in semitones (null while unvoiced)
     this.corrector.reset();
     this.marks = []; // analysis marks still needed: { pos, period, ratio }
@@ -92,6 +100,8 @@ export class LiveTuner {
         this.prevVoiced = false;
         this.shift = null;
         this.corrector.reset();
+        this.lastClear = 0;
+        this.sinceClear = Infinity;
         continue;
       }
       if (this.n % this.options.hop === 0 && this.n >= this.options.window) this.detect();
@@ -111,10 +121,21 @@ export class LiveTuner {
   detect() {
     const { window } = this.options;
     for (let i = 0; i < window; i++) this.frame[i] = this.input[(this.n - window + i) & MASK];
+    const { minClarity, weakClarity, minFrequency, maxFrequency } = this.options;
     let f = 0;
+    this.sinceClear += 1;
     if (rms(this.frame) >= this.options.minVolume) {
       const [freq, clarity] = this.detector.findPitch(this.frame, this.sampleRate);
-      if (clarity >= this.options.minClarity && freq >= this.options.minFrequency && freq <= this.options.maxFrequency) f = freq;
+      if (freq >= minFrequency && freq <= maxFrequency) {
+        if (clarity >= minClarity) {
+          f = freq;
+          this.lastClear = freq;
+          this.sinceClear = 0;
+        } else if (clarity >= weakClarity && this.lastClear && this.sinceClear <= this.fillHops) {
+          // A dropout mid-note: keep tuning, held to the last clear pitch.
+          f = Math.abs(Math.log2(freq / this.lastClear)) <= 1.5 / 12 ? freq : this.lastClear;
+        }
+      }
     }
     this.freq = f;
     this.shift = this.corrector.next(f ? frequencyToMidi(f) : null, this.target);

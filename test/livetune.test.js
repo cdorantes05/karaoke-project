@@ -108,3 +108,34 @@ test("live strength moves the voice partway, and can change while singing", () =
   assert.ok(Math.abs(first - 68.7) < 0.08, `at 50%: got ${first}`);
   assert.ok(Math.abs(second - 69) < 0.08, `at 100%: got ${second}`);
 });
+
+test("a noisy moment mid-note keeps being tuned", () => {
+  let seed = 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  const sung = voice(1.2, () => 215); // a flat A3
+  for (let i = Math.round(0.5 * SR); i < Math.round(0.58 * SR); i++) sung[i] += 0.21 * rnd(); // a breathy, strained moment
+  /** Stream it, noting at each block whether the tuner had a pitch during the noise. */
+  const run = (options) => {
+    const tuner = new LiveTuner(SR, options);
+    const out = new Float32Array(sung.length);
+    let tracked = 0;
+    let blocks = 0;
+    for (let i = 0; i < sung.length; i += 128) {
+      tuner.setTarget(57);
+      const block = sung.subarray(i, i + 128);
+      tuner.process(block, out.subarray(i, i + block.length));
+      const t = (i + 128) / SR - 1024 / SR; // centre of the latest analysis window
+      if (t > 0.52 && t < 0.56) {
+        blocks += 1;
+        if (tuner.freq > 0) tracked += 1;
+      }
+    }
+    return { out, tracked, blocks };
+  };
+  const off = run({ fillGap: 0 });
+  assert.ok(off.tracked < off.blocks, "without holding, the noisy frames drop out");
+  const on = run();
+  assert.equal(on.tracked, on.blocks, "held through the noise");
+  const tuned = medianMidi(on.out, 0.545, 0.585); // the noisy moment, 25 ms later
+  assert.ok(Math.abs(tuned - 57) < 0.15, `noisy moment tuned onto A3, got ${tuned}`);
+});
