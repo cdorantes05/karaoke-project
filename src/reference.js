@@ -114,7 +114,7 @@ let voiceStream = null; // set by main.js while the mic (or test tone) is on
 let voiceLabel = ""; // the input's device name, shown with the take
 let recorder = null;
 let voiceSettings = styleSettings(DEFAULT_STYLE); // studio-voice preset for takes
-let tuneStrength = 1; // see setTuneStrength
+let tuneStrength = 0.7; // see setTuneStrength
 let take = null; // { url, from, ext, info, tunedUrl, worker, tuned }: the recording, the song time it starts at,
 // and its pitch-corrected version once ready
 let listening = false;

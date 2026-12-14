@@ -241,14 +241,18 @@ setVoiceSettings(voiceSettings);
 localStorage.removeItem("voiceStyle"); // left over from when the style could be picked
 
 // Tuning strength: how far the voice is moved onto the note, live and in takes, remembered too.
-const savedStrength = Number(localStorage.getItem("tuneStrength"));
-if (localStorage.getItem("tuneStrength") !== null && savedStrength >= 0 && savedStrength <= 100) els.tuneStrength.value = savedStrength;
+// Starts at 70% (index.html) so the voice keeps some of its own pitch. The key changed when the
+// default went from 100% to 70%, so a slider saved at the old default starts at 70% once.
+const STRENGTH_KEY = "tuneStrength70";
+localStorage.removeItem("tuneStrength");
+const savedStrength = Number(localStorage.getItem(STRENGTH_KEY));
+if (localStorage.getItem(STRENGTH_KEY) !== null && savedStrength >= 0 && savedStrength <= 100) els.tuneStrength.value = savedStrength;
 function applyTuneStrength(final) {
   const percent = Number(els.tuneStrength.value);
   els.tuneStrengthLabel.textContent = `${percent}%`;
   tracker.setTuneStrength(percent / 100); // live: follows the slider as it moves
   if (final) {
-    localStorage.setItem("tuneStrength", percent);
+    localStorage.setItem(STRENGTH_KEY, percent);
     setTuneStrength(percent / 100); // takes: re-tuned once the slider is let go
   }
 }

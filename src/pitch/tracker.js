@@ -159,7 +159,7 @@ export class PitchTracker {
     this.toneDirect?.disconnect(context.destination); // hear the tuned tone, not both
     this.monitor = { node, gain, studio };
     this.monitorTarget = undefined;
-    node.port.postMessage({ strength: this.tuneStrength ?? 1 });
+    node.port.postMessage({ strength: this.tuneStrength ?? 0.7 });
   }
 
   stopMonitor() {
