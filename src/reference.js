@@ -11,6 +11,7 @@ import { Scenery } from "./karaoke/scenery.js";
 import { SongBook } from "./karaoke/songbook.js";
 import { midiToNoteName } from "./pitch/notes.js";
 import { ScoreKeeper, describeTendency } from "./melody/score.js";
+import { summarizeRun, ScoreHistory, coachRequest } from "./melody/results.js";
 import { activeLevelDb, harmonyGain, voiceGate } from "./melody/mix.js";
 import { encodeWav } from "./pitch/autotune.js";
 import { renderStudioVoice, styleSettings, DEFAULT_STYLE } from "./pitch/voicefx.js";
@@ -54,9 +55,12 @@ const songBook = new SongBook(
     },
     start: () => play(0),
     busy: () => player.playing || listening,
+    opened: () => hideResults(),
   },
 );
 const scoreCard = $("kscore");
+scoreCard.addEventListener("click", () => songBook.open());
+const history = new ScoreHistory(globalThis.localStorage);
 let wasPlaying = false; // to spot the moment a song plays through to its end
 let keeper = null; // ScoreKeeper for the current song
 let trail = []; // { t, midi, grade }: what the singer sang, in song time
@@ -294,8 +298,10 @@ function startTakeSource(buffer, when, offset) {
   const ctx = player.context;
   const node = ctx.createBufferSource();
   node.buffer = buffer;
-  node.connect(ctx.destination);
-  const source = { node, startedAt: when, offset };
+  const gain = ctx.createGain();
+  gain.gain.value = TAKE_VOLUME;
+  node.connect(gain).connect(ctx.destination);
+  const source = { node, gain, startedAt: when, offset };
   node.onended = () => takeSource === source && stopListening();
   if (offset < buffer.duration) node.start(when, Math.max(0, offset));
   takeSource = source;
@@ -303,7 +309,7 @@ function startTakeSource(buffer, when, offset) {
 
 function stopTakeSource() {
   if (!takeSource) return;
-  const { node } = takeSource;
+  const { node, gain } = takeSource;
   takeSource = null;
   try {
     node.stop();
@@ -311,6 +317,7 @@ function stopTakeSource() {
     // never started
   }
   node.disconnect();
+  gain.disconnect();
 }
 
 /** Switch between the original and corrected take mid-playback, keeping the position. */
@@ -353,7 +360,7 @@ async function backing() {
 // the pitch correction's digital warble, the way a mix engineer doubles a lead.
 
 const DOUBLE_CENTS = 8; // each copy's detune; 5-15 cents is the usual doubling range
-const DOUBLES_BELOW_DB = 12; // how far under the music each copy sits
+const DOUBLES_BELOW_DB = 9; // how far under the music each copy sits
 let doublesCache = {}; // songId -> Promise<{ up, down }>: the detuned copies as AudioBuffers
 
 /** The song's detuned vocal copies, made once per song in a worker. */
@@ -435,6 +442,7 @@ async function takeGate(t) {
 }
 
 const MUSIC_VOLUME = 0.7; // the instrumental under a take
+const TAKE_VOLUME = 0.8; // the singer's voice in listen-back (about 2 dB down, so the doubles and music blend in)
 /** Play the last take from where it was sung, over the music if "With the music" is ticked.
  * The player keeps the piano roll and the singer's pitch line moving with the voice. */
 async function listenBack(at = take?.from) {
@@ -491,33 +499,112 @@ function update(t, playing = player.playing) {
   screen.render(t, duration);
   if (playing) {
     songBook.close();
-    scoreCard.hidden = true;
+    hideResults();
   }
   // A song played through to the end (not a listen-back): show the score, then the next song.
   const ended = wasPlaying && !playing && !wasListening && t >= duration - 0.01;
   wasPlaying = playing && !listening;
   if (ended) {
-    showScoreCard();
+    micAfterSong();
+    showResults();
     songBook.songEnded();
   }
 }
 
-/** The big score at the end of a song, like the machines show. */
-function showScoreCard() {
-  const s = keeper?.summary();
-  if (!s || s.score === null) return;
+// --- Results screen at the end of a song -----------------------------------
+
+const COACH_TIMEOUT = 25000; // ms before the coach's tips are given up on
+let coachCall = null; // AbortController for the coach request in flight
+
+function hideResults() {
+  scoreCard.hidden = true;
+  coachCall?.abort();
+  coachCall = null;
+}
+
+/** Make an element with a class and (optional) text. */
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** One row of the results list: a label, a value and (optional) a percentage. */
+function detailRow(label, value, pct, className = "") {
+  const row = el("li", className);
+  row.append(el("span", "k", label));
+  if (value instanceof Node) row.append(value);
+  else row.append(el("span", "v", value));
+  if (pct !== undefined) row.append(el("span", "pct", pct));
+  return row;
+}
+
+/** The results at the end of a song, like the machines show, plus how the run went: the best
+ * and hardest lines, sharp or flat, the personal best and recent runs, and an AI coach's tips.
+ * The run is saved to the score history. */
+function showResults() {
+  const melody = player.melody;
+  if (!keeper || !melody) return;
+  const run = summarizeRun(keeper, lyricLines(melody));
+  if (run.score === null) return;
+  const songId = player.songId;
+  const { previousBest, isNewBest, runs } = history.record(songId, run);
+  songBook.setBests(history.bests());
+
   scoreCard.replaceChildren();
-  const label = document.createElement("div");
-  label.className = "kscore-label";
-  label.textContent = "YOUR SCORE";
-  const value = document.createElement("div");
-  value.className = "kscore-value";
-  value.textContent = String(s.score);
-  const notes = document.createElement("div");
-  notes.className = "kscore-notes";
-  notes.textContent = `${s.notesHit} of ${s.notesTotal} notes hit`;
-  scoreCard.append(label, value, notes);
+  scoreCard.classList.add("results");
+  scoreCard.append(el("div", "kscore-label", "YOUR SCORE"), el("div", "kscore-value", String(run.score)));
+  if (isNewBest) scoreCard.append(el("div", "kscore-badge", `NEW PERSONAL BEST! (was ${previousBest})`));
+  else if (previousBest === null) scoreCard.append(el("div", "kscore-badge quiet", "First score for this song"));
+  else scoreCard.append(el("div", "kscore-badge quiet", `Your best: ${previousBest}`));
+
+  const details = el("ul", "kscore-details");
+  const tendency = describeTendency(run.tendency);
+  const sungAll = run.notesAttempted >= run.notesTotal;
+  details.append(detailRow("Notes hit", `${run.notesHit} of ${run.notesAttempted}${sungAll ? "" : " sung"}${tendency ? ` · ${tendency}` : ""}`));
+  const pct = (l) => `${Math.round(l.accuracy * 100)}%`;
+  if (run.bestLine) details.append(detailRow("Best line", `“${run.bestLine.text}”`, pct(run.bestLine)));
+  if (run.worstLine) details.append(detailRow("Work on", `“${run.worstLine.text}”`, pct(run.worstLine)));
+  if (runs.length) {
+    const chips = el("span", "v");
+    chips.append(el("span", "kscore-run now", String(run.score)));
+    for (const r of runs.slice(0, 6)) chips.append(el("span", "kscore-run", String(r.score)));
+    details.append(detailRow("Recent", chips, undefined, "kscore-runs"));
+  }
+  scoreCard.append(details);
+
+  const coach = el("div", "kscore-coach waiting");
+  coach.append(el("strong", "", "Coach: "), el("span", "", "listening back to your run…"));
+  scoreCard.append(coach, el("div", "kscore-hint", "Press S or click for the song list"));
   scoreCard.hidden = false;
+  askCoach(coachRequest(run, melody), coach);
+}
+
+/** Ask the dev server's /api/coach for 2-3 sentences of tips; quietly says so if it can't. */
+async function askCoach(request, box) {
+  coachCall?.abort();
+  const call = new AbortController();
+  coachCall = call;
+  const timer = setTimeout(() => call.abort(), COACH_TIMEOUT);
+  let text = null;
+  try {
+    const res = await fetch("/api/coach", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+      signal: call.signal,
+    });
+    if (res.ok) text = (await res.json()).tips || null;
+  } catch {
+    // offline, no key, timed out or the card was closed: fall through
+  } finally {
+    clearTimeout(timer);
+  }
+  if (coachCall !== call) return; // a newer card (or none) is up now
+  coachCall = null;
+  box.classList.remove("waiting");
+  box.lastChild.textContent = text ?? "unavailable right now. Your scores are still saved.";
 }
 
 async function selectSong(id) {
@@ -528,7 +615,7 @@ async function selectSong(id) {
     const melody = await player.load(id);
     screen.setSong(melody, lyricLines(melody));
     songBook.showCurrent(id);
-    scoreCard.hidden = true;
+    hideResults();
     keeper = new ScoreKeeper(melody);
     trail = [];
     clearTake();
@@ -546,6 +633,7 @@ async function play(from) {
   stopListening();
   if (from === 0) resetScore(); // a fresh run through the song gets a fresh score
   try {
+    await micForSong(); // before the music, so a permission prompt doesn't eat the intro
     // Karaoke: always sing over the instrumental when the song has one.
     const stem = player.stems.includes("instrumental") ? "instrumental" : null;
     // The melody synth only stands in for songs that have no instrumental.
@@ -566,6 +654,7 @@ els.play.addEventListener("click", () => {
   } else if (player.playing) {
     player.stop();
     update(player.time, false);
+    micAfterSong();
   } else {
     play(player.time >= player.duration ? 0 : player.time);
   }
@@ -602,11 +691,32 @@ $("songs-btn").addEventListener("click", () => songBook.toggle());
 $("reserve-btn").addEventListener("click", () => songBook.reserve());
 $("unreserve-btn").addEventListener("click", () => songBook.unreserve());
 
-export async function initReference() {
+// --- The mic follows the song ------------------------------------------------
+// START turns the mic on (if it isn't already) before the song begins, and PAUSE or the song
+// ending turns it off again. A mic the singer switched on themselves is left alone.
+
+let mic = null; // { isOn, start, stop } from main.js
+let micAuto = false; // true while the mic is on because START turned it on
+
+async function micForSong() {
+  if (!mic || mic.isOn()) return;
+  micAuto = await mic.start();
+}
+
+function micAfterSong() {
+  if (!mic || !micAuto) return;
+  micAuto = false;
+  if (mic.isOn()) mic.stop();
+}
+
+/** controls: { isOn(), start() -> Promise<boolean>, stop() } for the microphone, from main.js. */
+export async function initReference(controls = null) {
+  mic = controls;
   try {
     const songs = await loadSongIndex();
     for (const s of songs) els.song.add(new Option(s.artist ? `${s.title} (${s.artist})` : s.title, s.id));
     songBook.setSongs(songs);
+    songBook.setBests(history.bests());
     if (songs.length) {
       await selectSong(songs[0].id);
       songBook.open();

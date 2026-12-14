@@ -1,15 +1,16 @@
 // The karaoke machine's song book: songs are picked from a Song Select menu on the TV screen
 // (arrow keys or clicks), and songs can be reserved so the next one starts when the current one ends.
 
-const SCORE_DELAY = 5000; // ms the score stays up after a song ends, before the list or the next song
+const SCORE_DELAY = 15000; // ms the results stay up after a song ends before the next reserved song
 const NEXT_SONG_DELAY = 3000; // ms the next reserved song's title card shows before it starts
 
 export class SongBook {
   /**
    * els: { menu, list, queue, queueLed, unreserve? }: unreserve is a button, enabled only
    * while the highlighted song is in the queue
-   * hooks: { load(id): Promise, start(), busy(): boolean }: load a song (title card up, not
-   * playing), start the loaded song from the top, and whether a song or take is playing now.
+   * hooks: { load(id): Promise, start(), busy(): boolean, opened?() }: load a song (title card up, not
+   * playing), start the loaded song from the top, whether a song or take is playing now, and
+   * (optional) told when the list opens, so whatever was on the screen can make way.
    */
   constructor(els, hooks) {
     this.els = els;
@@ -19,11 +20,18 @@ export class SongBook {
     this.queue = []; // reserved song ids
     this.currentId = null;
     this.nextTimer = null;
+    this.bests = {}; // songId -> best score (0..100), shown in the list
     document.addEventListener("keydown", (e) => this.onKey(e));
   }
 
   setSongs(songs) {
     this.songs = songs;
+    this.renderList();
+  }
+
+  /** songId -> the singer's best score, shown next to each song. */
+  setBests(bests) {
+    this.bests = bests ?? {};
     this.renderList();
   }
 
@@ -33,6 +41,7 @@ export class SongBook {
 
   open() {
     this.els.menu.hidden = false;
+    this.hooks.opened?.();
     this.renderList();
   }
 
@@ -84,10 +93,12 @@ export class SongBook {
     this.renderList();
   }
 
-  /** The song on the machine finished: after the score has been up a moment, start the next
-   * reserved song, or show the song list. Skipped if the singer has moved on by then. */
+  /** The song on the machine finished: if a song is reserved, start it once the results have
+   * been up a while; otherwise the results stay up until the singer opens the list (S).
+   * Skipped if the singer has moved on by then. */
   songEnded() {
     clearTimeout(this.nextTimer);
+    if (!this.queue.length) return;
     const ended = this.currentId;
     this.nextTimer = setTimeout(() => {
       if (this.hooks.busy() || this.currentId !== ended) return;
@@ -115,6 +126,13 @@ export class SongBook {
         row.innerHTML = `<span class="kmenu-song"></span><span class="kmenu-artist"></span>`;
         row.children[0].textContent = s.title + (reserved ? ` ♦${reserved > 1 ? reserved : ""}` : "");
         row.children[1].textContent = s.artist ?? "";
+        if (Number.isFinite(this.bests[s.id])) {
+          const best = document.createElement("span");
+          best.className = "kmenu-best";
+          best.textContent = `BEST ${this.bests[s.id]}`;
+          best.title = "Your best score for this song";
+          row.append(best);
+        }
         // First click highlights, a click on the highlighted row sings it.
         row.addEventListener("click", () => {
           if (this.index === i) return this.enter();

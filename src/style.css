@@ -285,7 +285,7 @@ body {
 }
 .kmenu-row {
   display: grid;
-  grid-template-columns: 1fr minmax(0, 0.8fr);
+  grid-template-columns: 1fr minmax(0, 0.8fr) 4.6em;
   gap: 3%;
   align-items: center;
   padding: 0.45em 0.6em;
@@ -307,6 +307,8 @@ body {
 .kmenu-song, .kmenu-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kmenu-artist { color: #8fe8ff; font-weight: 400; }
 .kmenu-row.selected .kmenu-artist { color: #3a2a70; }
+.kmenu-best { justify-self: end; font-family: "Courier New", ui-monospace, monospace; font-weight: 700; font-size: 0.8em; color: #ffe95a; white-space: nowrap; }
+.kmenu-row.selected .kmenu-best { color: #7a1d00; }
 .kmenu-queue { margin-top: 1.5%; font-family: "Courier New", ui-monospace, monospace; font-weight: 700; color: #ffb12e; font-size: clamp(0.75rem, 1.8vw, 1.05rem); text-shadow: 1px 1px 0 #000; }
 .kmenu-help { margin-top: 0.6%; color: rgba(255, 255, 255, 0.75); font-size: clamp(0.65rem, 1.5vw, 0.85rem); }
 
@@ -326,6 +328,25 @@ body {
 .kscore-value { color: #ffe95a; font-size: clamp(4rem, 16vw, 9rem); line-height: 1; }
 .kscore-notes { color: #fff; font-size: clamp(0.8rem, 2vw, 1.1rem); font-family: Verdana, sans-serif; }
 @keyframes kscore-in { from { transform: scale(0.6); opacity: 0; } }
+
+/* the results screen: the score card with how the run went, history and the coach's tips */
+.kscore.results { justify-content: flex-start; gap: 0.35em; padding: 3% 6% 2%; overflow-y: auto; cursor: pointer; }
+.kscore.results .kscore-value { font-size: clamp(2.8rem, 10vw, 5.5rem); }
+.kscore-badge { padding: 0.15em 0.8em; border-radius: 999px; font-size: clamp(0.7rem, 1.8vw, 1rem); letter-spacing: 0.08em; color: #1a1030; background: linear-gradient(90deg, #ffe95a, #ffb52e); box-shadow: 0 0 14px rgba(255, 220, 80, 0.7); animation: kscore-pulse 1.2s ease-in-out infinite alternate; }
+.kscore-badge.quiet { animation: none; box-shadow: none; background: rgba(255, 255, 255, 0.14); color: #fff; font-family: Verdana, sans-serif; font-weight: 400; }
+@keyframes kscore-pulse { to { transform: scale(1.06); } }
+.kscore-details { width: 100%; max-width: 34em; margin: 0.2em 0 0; padding: 0; list-style: none; font-family: Verdana, sans-serif; font-size: clamp(0.72rem, 1.7vw, 0.95rem); color: #fff; text-shadow: 1px 1px 0 #000; }
+.kscore-details li { display: flex; gap: 0.6em; align-items: baseline; padding: 0.2em 0; border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.kscore-details .k { flex: none; width: 6.5em; color: #8fe8ff; font-weight: 700; }
+.kscore-details .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kscore-details .pct { flex: none; color: #ffe95a; font-weight: 700; }
+.kscore-runs .v { display: flex; gap: 0.35em; flex-wrap: wrap; white-space: normal; }
+.kscore-run { padding: 0 0.4em; border-radius: 4px; background: rgba(255, 255, 255, 0.12); font-family: "Courier New", ui-monospace, monospace; font-weight: 700; }
+.kscore-run.now { background: #ff2f6d; }
+.kscore-coach { width: 100%; max-width: 34em; margin-top: 0.3em; padding: 0.5em 0.8em; border-radius: 10px; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(143, 232, 255, 0.35); font-family: Verdana, sans-serif; font-size: clamp(0.72rem, 1.7vw, 0.95rem); line-height: 1.4; color: #fff; text-align: left; }
+.kscore-coach strong { color: #8fe8ff; }
+.kscore-coach.waiting span { opacity: 0.7; font-style: italic; }
+.kscore-hint { margin-top: auto; padding-top: 0.4em; color: rgba(255, 255, 255, 0.7); font-family: Verdana, sans-serif; font-size: clamp(0.62rem, 1.4vw, 0.8rem); }
 
 /* --- Display strip under the screen ----------------------------------------- */
 .lcd {

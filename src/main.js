@@ -172,17 +172,20 @@ async function start(source) {
           ? "No microphone found. Plug one in and try again."
           : `Couldn’t start audio: ${err.message}`;
   }
+  return tracker.running;
 }
 
-els.micBtn.addEventListener("click", () => start("mic"));
-els.toneBtn.addEventListener("click", () => start("tone"));
-els.stopBtn.addEventListener("click", async () => {
+async function stopAudio(message = "Mic off.") {
   await tracker.stop();
   setVoiceStream(null);
   setRunning(null);
   render({ time: 0, volume: 0, clarity: 0, pitch: null });
-  els.status.textContent = "Mic off.";
-});
+  els.status.textContent = message;
+}
+
+els.micBtn.addEventListener("click", () => start("mic"));
+els.toneBtn.addEventListener("click", () => start("tone"));
+els.stopBtn.addEventListener("click", () => stopAudio());
 // Live autotune: hear yourself tuned while you sing.
 els.monitor.addEventListener("change", async () => {
   try {
@@ -260,4 +263,9 @@ els.toneSlider.addEventListener("input", () => {
 });
 
 drawHistory(0);
-initReference();
+// START turns the mic on for the song, and PAUSE or the song ending turns it off again.
+initReference({
+  isOn: () => tracker.running,
+  start: () => start("mic"),
+  stop: () => stopAudio("Mic off. Press START to sing again."),
+});

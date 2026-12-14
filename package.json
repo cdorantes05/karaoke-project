@@ -13,6 +13,7 @@
     "pitchy": "^4.1.0"
   },
   "devDependencies": {
+    "@anthropic-ai/bedrock-sdk": "0.36.0",
     "@tonejs/midi": "^2.0.28",
     "midi-file": "^1.2.4",
     "vite": "^8.4.0"
